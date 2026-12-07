@@ -2,16 +2,26 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const webpush = require('web-push');
 const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const PUBLIC_ROOT = path.resolve(PUBLIC_DIR);
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'messages.json');
+const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const UPLOAD_DIR = path.join(__dirname, 'public', 'uploads');
+const AVATAR_DIR = path.join(UPLOAD_DIR, 'avatars');
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const GROUPS_FILE = path.join(DATA_DIR, 'groups.json');
+const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
+const PUSH_SUBS_FILE = path.join(DATA_DIR, 'push-subscriptions.json');
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_USERNAME_LENGTH = 32;
+const MAX_BASE64_CHARS = 2 * 1024 * 1024; // ~2MB base64
 const MAX_STORED_MESSAGES = 5000;
+const AUTH_TIMEOUT_MS = 10000;
 
 const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
@@ -20,12 +30,39 @@ const MIME_TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
 };
 
-const users = new Map();
-const knownUsers = new Set();
-let messages = [];
+function ensureDirs() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  fs.mkdirSync(AVATAR_DIR, { recursive: true });
+}
+
+function loadJSON(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error(`Unable to load ${file}:`, error.message);
+    return fallback;
+  }
+}
+
+function saveJSON(file, data) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  } catch (error) {
+    console.error(`Unable to save ${file}:`, error.message);
+  }
+}
 
 function normalizeUsername(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -39,6 +76,70 @@ function validUsername(username) {
   );
 }
 
+function validPassword(password) {
+  return typeof password === 'string' && password.length >= 6 && password.length <= 128;
+}
+
+function hashPassword(password) {
+  return bcrypt.hashSync(password, 10);
+}
+
+function verifyPassword(password, hash) {
+  return bcrypt.compareSync(password, hash);
+}
+
+function signToken(payload) {
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
+}
+
+function verifyToken(token) {
+  return jwt.verify(token, JWT_SECRET);
+}
+
+// ---------- VAPID keys for push notifications ----------
+let vapidPublicKeyForClient = null;
+const vapidPublicKeyEnv = process.env.VAPID_PUBLIC_KEY;
+const vapidPrivateKeyEnv = process.env.VAPID_PRIVATE_KEY;
+
+if (vapidPublicKeyEnv && vapidPrivateKeyEnv) {
+  webpush.setVapidDetails(
+    process.env.VAPID_SUBJECT || 'mailto:admin@messenger.local',
+    vapidPublicKeyEnv,
+    vapidPrivateKeyEnv
+  );
+  vapidPublicKeyForClient = vapidPublicKeyEnv;
+  console.log('Using provided VAPID keys.');
+} else {
+  const generated = webpush.generateVAPIDKeys();
+  webpush.setVapidDetails(
+    'mailto:admin@messenger.local',
+    generated.publicKey,
+    generated.privateKey
+  );
+  vapidPublicKeyForClient = generated.publicKey;
+  console.log('Generated temporary VAPID keys. Set VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY for production.');
+  console.log('VAPID_PUBLIC_KEY=', generated.publicKey);
+  console.log('VAPID_PRIVATE_KEY=', generated.privateKey);
+}
+
+const users = loadJSON(USERS_FILE, {});
+const groups = loadJSON(GROUPS_FILE, {});
+let messages = loadJSON(MESSAGES_FILE, []);
+const pushSubscriptions = loadJSON(PUSH_SUBS_FILE, {}); // username -> PushSubscription
+
+function persist() {
+  saveJSON(USERS_FILE, users);
+  saveJSON(GROUPS_FILE, groups);
+  saveJSON(MESSAGES_FILE, messages);
+  saveJSON(PUSH_SUBS_FILE, pushSubscriptions);
+}
+
+const wsClients = new Map(); // username -> WebSocket
+
+function sorted(values) {
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
+
 function safeSend(ws, payload) {
   if (ws.readyState !== 1) return;
   try {
@@ -48,145 +149,470 @@ function safeSend(ws, payload) {
   }
 }
 
-function sorted(values) {
-  return [...values].sort((a, b) => a.localeCompare(b));
+function broadcastUserList() {
+  const online = sorted(wsClients.keys());
+  const allUsers = sorted(Object.keys(users));
+  const payload = { type: 'users', online, all: allUsers };
+  for (const ws of wsClients.values()) safeSend(ws, payload);
 }
 
-function sendUserList() {
-  const payload = {
-    type: 'users',
-    online: sorted(users.keys()),
-    known: sorted(knownUsers),
-  };
-
-  for (const ws of users.values()) safeSend(ws, payload);
-}
-
-function conversationMessages(username, otherUsername) {
+function conversationMessages(username, otherUsername, isGroup = false) {
   return messages
-    .filter(
-      (message) =>
+    .filter((message) => {
+      if (isGroup) {
+        return message.to === otherUsername && message.type !== 'system';
+      }
+      return (
         (message.from === username && message.to === otherUsername) ||
-        (message.from === otherUsername && message.to === username),
-    )
+        (message.from === otherUsername && message.to === username)
+      );
+    })
     .sort((a, b) => a.timestamp - b.timestamp);
-}
-
-function rebuildKnownUsers() {
-  for (const message of messages) {
-    if (typeof message.from === 'string') knownUsers.add(message.from);
-    if (typeof message.to === 'string') knownUsers.add(message.to);
-  }
-}
-
-function loadMessages() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    if (Array.isArray(parsed)) messages = parsed;
-  } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Unable to load message history:', error.message);
-  }
-  rebuildKnownUsers();
-}
-
-function saveMessages() {
-  try {
-    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(messages, null, 2));
-  } catch (error) {
-    console.error('Unable to save message history:', error.message);
-  }
 }
 
 function sendError(ws, message) {
   safeSend(ws, { type: 'error', message });
 }
 
-function handleLogin(ws, requestedUsername) {
-  if (ws.username) {
-    sendError(ws, 'You are already logged in.');
+function requireAuth(ws) {
+  if (!ws.user) {
+    sendError(ws, 'Not authenticated.');
+    return false;
+  }
+  return true;
+}
+
+async function sendPushNotification(username, payload) {
+  const sub = pushSubscriptions[username];
+  if (!sub) return;
+  if (!vapidPublicKeyForClient) return;
+  try {
+    await webpush.sendNotification(
+      sub,
+      JSON.stringify(payload),
+      {
+        vapidDetails: {
+          subject: process.env.VAPID_SUBJECT || 'mailto:admin@messenger.local',
+          publicKey: vapidPublicKeyEnv || webpush.generateVAPIDKeys().publicKey,
+          privateKey: vapidPrivateKeyEnv || webpush.generateVAPIDKeys().privateKey,
+        },
+        TTL: 86400,
+      }
+    );
+  } catch (error) {
+    if (error.statusCode === 410 || error.statusCode === 404) {
+      // Subscription expired, remove it
+      delete pushSubscriptions[username];
+      persist();
+    }
+    console.error(`Push notification failed for ${username}:`, error.message);
+  }
+}
+
+function handleLogin(ws, { username, password }) {
+  if (ws.user) {
+    sendError(ws, 'Already authenticated.');
     return;
   }
 
-  const username = normalizeUsername(requestedUsername);
-  if (!validUsername(username)) {
+  const user = users[username];
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    sendError(ws, 'Invalid username or password.');
+    return;
+  }
+
+  const existing = wsClients.get(username);
+  if (existing && existing !== ws) {
+    existing.close(4001, 'Logged in from another session.');
+  }
+
+  ws.user = username;
+  wsClients.set(username, ws);
+  users[username].lastSeen = Date.now();
+  persist();
+
+  safeSend(ws, {
+    type: 'auth_ok',
+    username,
+    token: signToken({ username }),
+    user: users[username],
+    vapidPublicKey: vapidPublicKeyForClient,
+  });
+  broadcastUserList();
+}
+
+function handleRegister(ws, { username, password, displayName }) {
+  if (ws.user) {
+    sendError(ws, 'Already authenticated.');
+    return;
+  }
+
+  const user = normalizeUsername(username);
+  if (!validUsername(user)) {
     sendError(ws, `Choose a username between 1 and ${MAX_USERNAME_LENGTH} characters.`);
     return;
   }
-
-  const existing = users.get(username);
-  if (existing && existing !== ws) {
-    users.delete(username);
-    existing.close(4001, 'This username was opened in another session.');
+  if (!validPassword(password)) {
+    sendError(ws, 'Password must be between 6 and 128 characters.');
+    return;
+  }
+  if (users[user]) {
+    sendError(ws, 'Username already taken.');
+    return;
   }
 
-  ws.username = username;
-  users.set(username, ws);
-  knownUsers.add(username);
-  safeSend(ws, { type: 'login_ok', username });
-  sendUserList();
+  users[user] = {
+    username: user,
+    passwordHash: hashPassword(password),
+    displayName: displayName || user,
+    avatarColor: `hsl(${Math.floor(Math.random() * 360)}, 70%, 65%)`,
+    avatarUrl: null,
+    createdAt: Date.now(),
+    lastSeen: Date.now(),
+  };
+  persist();
+
+  ws.user = user;
+  wsClients.set(user, ws);
+  safeSend(ws, {
+    type: 'auth_ok',
+    username: user,
+    token: signToken({ username: user }),
+    user: users[user],
+    vapidPublicKey: vapidPublicKeyForClient,
+  });
+  broadcastUserList();
 }
 
-function handleHistory(ws, requestedUsername) {
-  const otherUsername = normalizeUsername(requestedUsername);
-  if (!validUsername(otherUsername)) {
-    sendError(ws, 'Choose a valid contact.');
+function handleHistory(ws, { withUser, isGroup }) {
+  if (!requireAuth(ws)) return;
+
+  if (!withUser) {
+    sendError(ws, 'Choose a contact or group.');
     return;
+  }
+
+  if (isGroup) {
+    const group = groups[withUser];
+    if (!group || !group.members.includes(ws.user)) {
+      sendError(ws, 'You are not a member of this group.');
+      return;
+    }
   }
 
   safeSend(ws, {
     type: 'history',
-    withUser: otherUsername,
-    messages: conversationMessages(ws.username, otherUsername),
+    withUser,
+    isGroup: !!isGroup,
+    messages: conversationMessages(ws.user, withUser, isGroup),
   });
 }
 
 function handleMessage(ws, payload) {
-  const to = normalizeUsername(payload.to);
-  const text = typeof payload.text === 'string' ? payload.text.trim().slice(0, MAX_MESSAGE_LENGTH) : '';
+  if (!requireAuth(ws)) return;
 
-  if (!validUsername(to)) {
-    sendError(ws, 'Choose a valid recipient.');
+  const to = payload.to;
+  const text = typeof payload.text === 'string' ? payload.text.trim().slice(0, MAX_MESSAGE_LENGTH) : '';
+  const isGroup = payload.isGroup === true;
+  const file = payload.file;
+  const replyTo = payload.replyTo;
+
+  if (!to) {
+    sendError(ws, 'Choose a recipient.');
     return;
   }
-  if (to === ws.username) {
-    sendError(ws, 'You cannot send a message to yourself.');
-    return;
-  }
-  if (!text) {
+  if (!text && !file) {
     sendError(ws, 'Enter a message.');
     return;
+  }
+  if (text && text.length > MAX_MESSAGE_LENGTH) {
+    sendError(ws, 'Message too long.');
+    return;
+  }
+  if (isGroup) {
+    const group = groups[to];
+    if (!group || !group.members.includes(ws.user)) {
+      sendError(ws, 'You are not a member of this group.');
+      return;
+    }
+  } else {
+    if (!users[to]) {
+      sendError(ws, 'User not found.');
+      return;
+    }
+    if (to === ws.user) {
+      sendError(ws, 'You cannot message yourself.');
+      return;
+    }
+  }
+
+  if (file) {
+    if (!file.name || !file.dataUrl || !file.mimeType) {
+      sendError(ws, 'Invalid file.');
+      return;
+    }
+    if (file.dataUrl.length > MAX_BASE64_CHARS) {
+      sendError(ws, 'File too large.');
+      return;
+    }
   }
 
   const message = {
     id: randomUUID(),
-    from: ws.username,
+    from: ws.user,
     to,
     text,
+    file: file || null,
+    replyTo: replyTo || null,
     timestamp: Date.now(),
+    readBy: [ws.user],
+    editedAt: null,
+    deletedAt: null,
   };
 
   messages.push(message);
   if (messages.length > MAX_STORED_MESSAGES) messages = messages.slice(-MAX_STORED_MESSAGES);
-  knownUsers.add(to);
-  knownUsers.add(ws.username);
-  saveMessages();
+  persist();
 
-  safeSend(ws, { type: 'message', message });
-  const recipient = users.get(to);
-  if (recipient && recipient !== ws) safeSend(recipient, { type: 'message', message });
-  sendUserList();
+  const out = { type: 'message', message };
+  safeSend(ws, out);
+
+  if (isGroup) {
+    for (const member of groups[to].members) {
+      if (member !== ws.user) {
+        const recipient = wsClients.get(member);
+        if (recipient) safeSend(recipient, out);
+        else sendPushNotification(member, {
+          type: 'push_message',
+          group: to,
+          from: ws.user,
+          text: text || '[Media]',
+          messageId: message.id,
+        });
+      }
+    }
+  } else {
+    const recipient = wsClients.get(to);
+    if (recipient) safeSend(recipient, out);
+    else sendPushNotification(to, {
+      type: 'push_message',
+      from: ws.user,
+      text: text || '[Media]',
+      messageId: message.id,
+    });
+  }
+
+  broadcastUserList();
 }
 
-function handleTyping(ws, payload) {
-  const to = normalizeUsername(payload.to);
-  const recipient = users.get(to);
-  if (!recipient) return;
-  safeSend(recipient, {
-    type: 'typing',
-    from: ws.username,
-    isTyping: payload.isTyping === true,
-  });
+function handleRead(ws, { messageId }) {
+  if (!requireAuth(ws)) return;
+  const message = messages.find((m) => m.id === messageId);
+  if (!message) return;
+  if (!message.readBy.includes(ws.user)) message.readBy.push(ws.user);
+  persist();
+  safeSend(ws, { type: 'read', messageId, by: ws.user });
+
+  if (message.from !== ws.user) {
+    const sender = wsClients.get(message.from);
+    if (sender) safeSend(sender, { type: 'read', messageId, by: ws.user });
+  }
+}
+
+function handleTyping(ws, { to, isTyping, isGroup }) {
+  if (!requireAuth(ws)) return;
+  if (isGroup) {
+    const group = groups[to];
+    if (!group || !group.members.includes(ws.user)) return;
+    for (const member of group.members) {
+      if (member !== ws.user) {
+        const recipient = wsClients.get(member);
+        if (recipient)
+          safeSend(recipient, {
+            type: 'typing',
+            from: ws.user,
+            to,
+            isTyping: isTyping === true,
+            isGroup: true,
+          });
+      }
+    }
+  } else {
+    const recipient = wsClients.get(to);
+    if (recipient)
+      safeSend(recipient, {
+        type: 'typing',
+        from: ws.user,
+        to,
+        isTyping: isTyping === true,
+        isGroup: false,
+      });
+  }
+}
+
+function handleCreateGroup(ws, { name, members }) {
+  if (!requireAuth(ws)) return;
+  if (!name || name.trim().length < 1 || name.trim().length > 50) {
+    sendError(ws, 'Group name must be 1-50 characters.');
+    return;
+  }
+  const memberList = Array.isArray(members) ? members : [];
+  if (!memberList.includes(ws.user)) memberList.push(ws.user);
+  for (const m of memberList) {
+    if (!users[m]) {
+      sendError(ws, `User ${m} not found.`);
+      return;
+    }
+  }
+
+  const id = randomUUID();
+  groups[id] = {
+    id,
+    name: name.trim(),
+    owner: ws.user,
+    members: memberList,
+    createdAt: Date.now(),
+  };
+  persist();
+  safeSend(ws, { type: 'group_created', group: groups[id] });
+  broadcastUserList();
+}
+
+function handleGetGroups(ws) {
+  if (!requireAuth(ws)) return;
+  const myGroups = Object.values(groups).filter((g) => g.members.includes(ws.user));
+  safeSend(ws, { type: 'groups', groups: myGroups });
+}
+
+function handleEditMessage(ws, { messageId, text }) {
+  if (!requireAuth(ws)) return;
+  const message = messages.find((m) => m.id === messageId);
+  if (!message) {
+    sendError(ws, 'Message not found.');
+    return;
+  }
+  if (message.from !== ws.user) {
+    sendError(ws, 'You can only edit your own messages.');
+    return;
+  }
+  if (message.deletedAt) {
+    sendError(ws, 'Cannot edit a deleted message.');
+    return;
+  }
+  if (!text || text.length > MAX_MESSAGE_LENGTH) {
+    sendError(ws, 'Invalid message text.');
+    return;
+  }
+  message.text = text.trim();
+  message.editedAt = Date.now();
+  persist();
+  safeSend(ws, { type: 'message_edited', messageId, text: message.text, editedAt: message.editedAt });
+  const recipient = wsClients.get(message.to);
+  if (recipient) safeSend(recipient, { type: 'message_edited', messageId, text: message.text, editedAt: message.editedAt });
+}
+
+function handleDeleteMessage(ws, { messageId }) {
+  if (!requireAuth(ws)) return;
+  const message = messages.find((m) => m.id === messageId);
+  if (!message) {
+    sendError(ws, 'Message not found.');
+    return;
+  }
+  if (message.from !== ws.user) {
+    sendError(ws, 'You can only delete your own messages.');
+    return;
+  }
+  message.deletedAt = Date.now();
+  message.text = '';
+  persist();
+  safeSend(ws, { type: 'message_deleted', messageId });
+  const recipient = wsClients.get(message.to);
+  if (recipient) safeSend(recipient, { type: 'message_deleted', messageId });
+}
+
+function handleUploadAvatar(ws, { username, avatarDataUrl }) {
+  if (!requireAuth(ws)) return;
+  if (username !== ws.user) {
+    sendError(ws, 'Cannot upload avatar for another user.');
+    return;
+  }
+  if (!avatarDataUrl || !avatarDataUrl.startsWith('data:')) {
+    sendError(ws, 'Invalid avatar image.');
+    return;
+  }
+
+  const match = avatarDataUrl.match(/^data:([^;]+);base64,(.*)$/);
+  if (!match) {
+    sendError(ws, 'Invalid avatar image format.');
+    return;
+  }
+  const mimeType = match[1];
+  const base64 = match[2];
+  if (!mimeType.startsWith('image/')) {
+    sendError(ws, 'Avatar must be an image.');
+    return;
+  }
+  if (base64.length > MAX_BASE64_CHARS) {
+    sendError(ws, 'Avatar too large.');
+    return;
+  }
+
+  const buffer = Buffer.from(base64, 'base64');
+  const ext = mimeType.split('/')[1] || 'png';
+  const fileName = `${username}.${ext}`;
+  const filePath = path.join(AVATAR_DIR, fileName);
+
+  try {
+    fs.writeFileSync(filePath, buffer);
+    users[ws.user].avatarUrl = `/uploads/avatars/${fileName}`;
+    persist();
+    safeSend(ws, {
+      type: 'avatar_updated',
+      avatarUrl: users[ws.user].avatarUrl,
+    });
+    broadcastUserList();
+  } catch (error) {
+    console.error('Avatar upload failed:', error.message);
+    sendError(ws, 'Failed to save avatar.');
+  }
+}
+
+function handleDeleteAccount(ws, { username, password }) {
+  if (!requireAuth(ws)) return;
+  if (username !== ws.user) {
+    sendError(ws, 'Cannot delete another user\'s account.');
+    return;
+  }
+  if (!users[username] || !verifyPassword(password, users[username].passwordHash)) {
+    sendError(ws, 'Invalid password.');
+    return;
+  }
+
+  delete users[username];
+  delete pushSubscriptions[username];
+
+  for (const [gid, g] of Object.entries(groups)) {
+    g.members = g.members.filter((m) => m !== username);
+    if (g.owner === username) g.owner = g.members[0] || null;
+    if (g.members.length === 0) delete groups[gid];
+  }
+
+  for (const m of messages) {
+    if (m.from === username) {
+      m.deletedAt = Date.now();
+      m.text = '[Account deleted]';
+    }
+  }
+
+  persist();
+
+  if (wsClients.get(username) === ws) {
+    wsClients.delete(username);
+    ws.close(4010, 'Account deleted.');
+  }
+
+  broadcastUserList();
+  safeSend(ws, { type: 'account_deleted' });
 }
 
 function handlePayload(ws, payload) {
@@ -195,28 +621,89 @@ function handlePayload(ws, payload) {
     return;
   }
 
-  if (payload.type === 'login') {
-    handleLogin(ws, payload.username);
-    return;
-  }
-
-  if (!ws.username) {
-    sendError(ws, 'Please log in first.');
-    return;
+  const unauthenticatedTypes = ['login', 'register', 'auth'];
+  if (!unauthenticatedTypes.includes(payload.type)) {
+    if (!ws.user) {
+      sendError(ws, 'Please authenticate first.');
+      return;
+    }
   }
 
   switch (payload.type) {
+    case 'auth':
+      handleWebSocketAuth(ws, payload);
+      break;
+    case 'login':
+      handleLogin(ws, payload);
+      break;
+    case 'register':
+      handleRegister(ws, payload);
+      break;
     case 'history':
-      handleHistory(ws, payload.withUser);
+      handleHistory(ws, payload);
       break;
     case 'message':
       handleMessage(ws, payload);
       break;
+    case 'read':
+      handleRead(ws, payload);
+      break;
     case 'typing':
       handleTyping(ws, payload);
       break;
+    case 'create_group':
+      handleCreateGroup(ws, payload);
+      break;
+    case 'get_groups':
+      handleGetGroups(ws);
+      break;
+    case 'edit_message':
+      handleEditMessage(ws, payload);
+      break;
+    case 'delete_message':
+      handleDeleteMessage(ws, payload);
+      break;
+    case 'upload_avatar':
+      handleUploadAvatar(ws, payload);
+      break;
+    case 'delete_account':
+      handleDeleteAccount(ws, payload);
+      break;
     default:
       sendError(ws, 'Unknown message type.');
+  }
+}
+
+function handleWebSocketAuth(ws, { token }) {
+  if (ws.user) {
+    sendError(ws, 'Already authenticated.');
+    return;
+  }
+  try {
+    const decoded = verifyToken(token);
+    const user = users[decoded.username];
+    if (!user) {
+      sendError(ws, 'Invalid token.');
+      return;
+    }
+    const existing = wsClients.get(decoded.username);
+    if (existing && existing !== ws) {
+      existing.close(4001, 'Logged in from another session.');
+    }
+    ws.user = decoded.username;
+    wsClients.set(decoded.username, ws);
+    users[decoded.username].lastSeen = Date.now();
+    persist();
+    safeSend(ws, {
+      type: 'auth_ok',
+      username: decoded.username,
+      token: signToken({ username: decoded.username }),
+      user: users[decoded.username],
+      vapidPublicKey: vapidPublicKeyForClient,
+    });
+    broadcastUserList();
+  } catch {
+    sendError(ws, 'Invalid or expired token.');
   }
 }
 
@@ -231,9 +718,9 @@ function serveStatic(request, response) {
 
   if (pathname === '/') pathname = '/index.html';
   const requestedPath = pathname.replace(/^\/+/, '');
-  const filePath = path.resolve(PUBLIC_ROOT, requestedPath);
+  const filePath = path.resolve(__dirname, 'public', requestedPath);
 
-  if (filePath !== PUBLIC_ROOT && !filePath.startsWith(PUBLIC_ROOT + path.sep)) {
+  if (filePath !== path.resolve(__dirname, 'public') && !filePath.startsWith(path.resolve(__dirname, 'public') + path.sep)) {
     response.writeHead(403).end('Forbidden');
     return;
   }
@@ -248,10 +735,246 @@ function serveStatic(request, response) {
   });
 }
 
-const server = http.createServer(serveStatic);
-const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+function sendJSON(response, status, object) {
+  response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(object));
+}
+
+const server = http.createServer((req, res) => {
+  const url = req.url;
+
+  // ---- Auth API ----
+  if (req.method === 'POST' && url === '/register') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const user = normalizeUsername(payload.username);
+        if (!validUsername(user)) {
+          return sendJSON(res, 400, { error: 'Invalid username.' });
+        }
+        if (!validPassword(payload.password)) {
+          return sendJSON(res, 400, { error: 'Invalid password.' });
+        }
+        if (users[user]) {
+          return sendJSON(res, 409, { error: 'Username taken.' });
+        }
+        users[user] = {
+          username: user,
+          passwordHash: hashPassword(payload.password),
+          displayName: payload.displayName || user,
+          avatarColor: `hsl(${Math.floor(Math.random() * 360)}, 70%, 65%)`,
+          avatarUrl: null,
+          createdAt: Date.now(),
+          lastSeen: Date.now(),
+        };
+        persist();
+        return sendJSON(res, 200, { ok: true, token: signToken({ username: user }), user: users[user] });
+      } catch {
+        return sendJSON(res, 400, { error: 'Invalid JSON.' });
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url === '/login') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const user = users[payload.username];
+        if (!user || !verifyPassword(payload.password, user.passwordHash)) {
+          return sendJSON(res, 401, { error: 'Invalid credentials.' });
+        }
+        user.lastSeen = Date.now();
+        persist();
+        return sendJSON(res, 200, { ok: true, token: signToken({ username: payload.username }), user });
+      } catch {
+        return sendJSON(res, 400, { error: 'Invalid JSON.' });
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && url === '/me') {
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+    if (!token) {
+      return sendJSON(res, 401, { error: 'Unauthorized' });
+    }
+    try {
+      const decoded = verifyToken(token);
+      const user = users[decoded.username];
+      if (!user) {
+        return sendJSON(res, 401, { error: 'Unauthorized' });
+      }
+      return sendJSON(res, 200, user);
+    } catch {
+      return sendJSON(res, 401, { error: 'Unauthorized' });
+    }
+  }
+
+  // ---- Users API (public profiles, no passwords) ----
+  if (req.method === 'GET' && url === '/users') {
+    const list = Object.values(users).map((u) => ({
+      username: u.username,
+      displayName: u.displayName,
+      avatarUrl: u.avatarUrl || null,
+      avatarColor: u.avatarColor,
+    }));
+    return sendJSON(res, 200, list);
+  }
+
+  // ---- Push subscription API ----
+  if (req.method === 'GET' && url === '/vapid-public-key') {
+    return sendJSON(res, 200, { publicKey: vapidPublicKeyForClient });
+  }
+
+  if (req.method === 'POST' && url === '/subscribe-push') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const username = payload.username;
+        const subscription = payload.subscription;
+        if (!username || !subscription) {
+          return sendJSON(res, 400, { error: 'Missing username or subscription.' });
+        }
+        const user = users[username];
+        if (!user) {
+          return sendJSON(res, 404, { error: 'User not found.' });
+        }
+        pushSubscriptions[username] = subscription;
+        persist();
+        return sendJSON(res, 200, { ok: true });
+      } catch {
+        return sendJSON(res, 400, { error: 'Invalid JSON.' });
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url === '/unsubscribe-push') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const username = payload.username;
+        if (username && pushSubscriptions[username]) {
+          delete pushSubscriptions[username];
+          persist();
+        }
+        return sendJSON(res, 200, { ok: true });
+      } catch {
+        return sendJSON(res, 400, { error: 'Invalid JSON.' });
+      }
+    });
+    return;
+  }
+
+  // ---- Avatar upload API ----
+  if (req.method === 'POST' && url === '/upload-avatar') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const username = payload.username;
+        const avatarDataUrl = payload.avatarDataUrl;
+        if (!username || !avatarDataUrl) {
+          return sendJSON(res, 400, { error: 'Missing username or avatar.' });
+        }
+        const user = users[username];
+        if (!user) {
+          return sendJSON(res, 404, { error: 'User not found.' });
+        }
+        const match = avatarDataUrl.match(/^data:([^;]+);base64,(.*)$/);
+        if (!match) {
+          return sendJSON(res, 400, { error: 'Invalid avatar format.' });
+        }
+        const mimeType = match[1];
+        const base64 = match[2];
+        if (!mimeType.startsWith('image/')) {
+          return sendJSON(res, 400, { error: 'Avatar must be an image.' });
+        }
+        if (base64.length > MAX_BASE64_CHARS) {
+          return sendJSON(res, 400, { error: 'Avatar too large.' });
+        }
+        const buffer = Buffer.from(base64, 'base64');
+        const ext = mimeType.split('/')[1] || 'png';
+        const fileName = `${username}.${ext}`;
+        const filePath = path.join(AVATAR_DIR, fileName);
+        fs.writeFileSync(filePath, buffer);
+        user.avatarUrl = `/uploads/avatars/${fileName}`;
+        persist();
+        return sendJSON(res, 200, { ok: true, avatarUrl: user.avatarUrl });
+      } catch (error) {
+        console.error('Avatar upload failed:', error.message);
+        return sendJSON(res, 500, { error: 'Failed to save avatar.' });
+      }
+    });
+    return;
+  }
+
+  // ---- Delete account API ----
+  if (req.method === 'DELETE' && url === '/account') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const auth = req.headers.authorization || '';
+        const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+        if (!token) return sendJSON(res, 401, { error: 'Unauthorized' });
+        try {
+          const decoded = verifyToken(token);
+          if (decoded.username !== payload.username) {
+            return sendJSON(res, 403, { error: 'Cannot delete another account.' });
+          }
+          if (!users[payload.username] || !verifyPassword(payload.password, users[payload.username].passwordHash)) {
+            return sendJSON(res, 401, { error: 'Invalid password.' });
+          }
+          delete users[payload.username];
+          delete pushSubscriptions[payload.username];
+          for (const [gid, g] of Object.entries(groups)) {
+            g.members = g.members.filter((m) => m !== payload.username);
+            if (g.owner === payload.username) g.owner = g.members[0] || null;
+            if (g.members.length === 0) delete groups[gid];
+          }
+          for (const m of messages) {
+            if (m.from === payload.username) {
+              m.deletedAt = Date.now();
+              m.text = '[Account deleted]';
+            }
+          }
+          persist();
+          return sendJSON(res, 200, { ok: true });
+        } catch {
+          return sendJSON(res, 401, { error: 'Invalid token.' });
+        }
+      } catch {
+        return sendJSON(res, 400, { error: 'Invalid JSON.' });
+      }
+    });
+    return;
+  }
+
+  serveStatic(req, res);
+});
+
+const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 * 1024 });
 
 wss.on('connection', (ws) => {
+  let authenticated = false;
+  const authTimer = setTimeout(() => {
+    if (!authenticated) {
+      ws.close(4003, 'Authentication required.');
+    }
+  }, AUTH_TIMEOUT_MS);
+
   ws.on('message', (raw, isBinary) => {
     if (isBinary) {
       sendError(ws, 'Binary messages are not supported.');
@@ -265,24 +988,42 @@ wss.on('connection', (ws) => {
       sendError(ws, 'Invalid JSON.');
       return;
     }
+
+    if (payload.type === 'login' || payload.type === 'register' || payload.type === 'auth') {
+      clearTimeout(authTimer);
+      authenticated = true;
+      handlePayload(ws, payload);
+      return;
+    }
+
+    if (!ws.user) {
+      sendError(ws, 'Please authenticate first.');
+      return;
+    }
+
+    authenticated = true;
+    clearTimeout(authTimer);
     handlePayload(ws, payload);
   });
 
   ws.on('close', () => {
-    if (ws.username && users.get(ws.username) === ws) {
-      users.delete(ws.username);
-      sendUserList();
+    if (ws.user && wsClients.get(ws.user) === ws) {
+      users[ws.user].lastSeen = Date.now();
+      persist();
+      wsClients.delete(ws.user);
+      broadcastUserList();
     }
   });
 });
 
-loadMessages();
+ensureDirs();
 
 if (require.main === module) {
   server.listen(PORT, HOST, () => {
-    console.log(`Messenger listening on http://localhost:${PORT}`);
-    console.log('No authentication or end-to-end encryption; run only in a trusted environment.');
+    console.log(`Messenger listening on http://${HOST}:${PORT}`);
+    console.log('Auth + groups + media + push notifications + avatars enabled.');
+    console.log('Set JWT_SECRET and VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in production.');
   });
 }
 
-module.exports = { server, wss, messages, users, knownUsers };
+module.exports = { server, wss, users, groups, messages, wsClients, pushSubscriptions };
