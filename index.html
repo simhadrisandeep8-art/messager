@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="A minimal real-time messenger">
+    <title>Messenger</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <section id="login-screen" class="login-screen">
+      <form id="login-form" class="login-card" novalidate>
+        <div class="login-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" role="img" focusable="false">
+            <path d="M21 15a4 4 0 0 1-4 4H8l-5 4V5a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"></path>
+          </svg>
+        </div>
+        <h1>Messenger</h1>
+        <p>Pick a username to start chatting in real time.</p>
+        <label for="username-input">Username</label>
+        <input id="username-input" name="username" maxlength="32" autocomplete="username" placeholder="e.g. Sandeep" required>
+        <button type="submit">Continue</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <main id="app-screen" class="app-shell hidden">
+      <aside class="sidebar" aria-label="Contacts">
+        <header class="sidebar-header">
+          <div class="avatar" aria-hidden="true">M</div>
+          <div class="sidebar-user">
+            <strong id="current-user"></strong>
+            <span>Online</span>
+          </div>
+        </header>
+
+        <div class="search-wrap">
+          <input id="contact-search" type="search" placeholder="Search contacts" aria-label="Search contacts">
+        </div>
+
+        <form id="new-chat-form" class="new-chat-form">
+          <input id="new-chat-input" maxlength="32" placeholder="Start chat with username" aria-label="Start chat with username">
+          <button type="submit">New</button>
+        </form>
+
+        <div id="contacts" class="contacts"></div>
+      </aside>
+
+      <section class="chat-pane" aria-label="Conversation">
+        <header id="chat-header" class="chat-header"></header>
+        <p id="app-error" class="app-error" role="alert"></p>
+
+        <div id="empty-chat" class="empty-chat">
+          <div class="empty-chat-icon" aria-hidden="true">✦</div>
+          <h2>Your messages</h2>
+          <p>Select a contact or start a new chat. Messages are delivered in real time.</p>
+        </div>
+
+        <div id="messages" class="messages hidden" aria-live="polite"></div>
+        <div id="typing-indicator" class="typing-indicator" aria-live="polite"></div>
+
+        <form id="message-form" class="message-form hidden">
+          <textarea id="message-input" rows="1" maxlength="4000" placeholder="Type a message" aria-label="Message" disabled></textarea>
+          <button type="submit" aria-label="Send message" title="Send message">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m22 2-7 20-4-9-9-4z"></path><path d="M22 2 11 13"></path></svg>
+          </button>
+        </form>
+      </section>
+    </main>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
