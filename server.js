@@ -839,6 +839,60 @@ const server = http.createServer((req, res) => {
     return sendJSON(res, 200, list);
   }
 
+  // ---- Conversation summaries for logged-in user ----
+  if (req.method === 'GET' && url === '/conversations') {
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+    if (!token) return sendJSON(res, 401, { error: 'Unauthorized' });
+    try {
+      const decoded = verifyToken(token);
+      const username = decoded.username;
+      if (!users[username]) return sendJSON(res, 401, { error: 'Unauthorized' });
+
+      const directMap = new Map();
+      const groupMap = new Map();
+
+      for (const m of messages) {
+        if (!m || m.deletedAt) continue;
+        const isGroup = !!groups[m.to];
+        if (isGroup) {
+          const g = groups[m.to];
+          if (!g || !g.members.includes(username)) continue;
+          const prev = groupMap.get(m.to);
+          if (!prev || m.timestamp >= prev.timestamp) {
+            groupMap.set(m.to, {
+              id: m.to,
+              name: g.name,
+              lastText: m.file ? '[Media]' : (m.text || ''),
+              timestamp: m.timestamp,
+              from: m.from,
+            });
+          }
+        } else {
+          if (m.from !== username && m.to !== username) continue;
+          const other = m.from === username ? m.to : m.from;
+          if (!users[other]) continue;
+          const prev = directMap.get(other);
+          if (!prev || m.timestamp >= prev.timestamp) {
+            directMap.set(other, {
+              username: other,
+              lastText: m.file ? '[Media]' : (m.text || ''),
+              timestamp: m.timestamp,
+              from: m.from,
+            });
+          }
+        }
+      }
+
+      return sendJSON(res, 200, {
+        direct: [...directMap.values()].sort((a,b) => b.timestamp - a.timestamp),
+        groups: [...groupMap.values()].sort((a,b) => b.timestamp - a.timestamp),
+      });
+    } catch {
+      return sendJSON(res, 401, { error: 'Unauthorized' });
+    }
+  }
+
   // ---- Push subscription API ----
   if (req.method === 'GET' && url === '/vapid-public-key') {
     return sendJSON(res, 200, { publicKey: vapidPublicKeyForClient });
