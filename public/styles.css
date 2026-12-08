@@ -765,10 +765,13 @@ button {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 20px;
+  padding: 12px 10px 10px;
   display: flex;
-  flex-direction: column-reverse;
+  flex-direction: column;
+  gap: 2px;
   scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 
 .message-row {
@@ -795,13 +798,14 @@ button {
 }
 
 .message-bubble {
-  max-width: min(80%, 320px);
-  padding: 8px 12px;
+  max-width: min(82%, 560px);
+  padding: 8px 10px 6px;
   border-radius: 12px;
   color: var(--text);
   background: white;
   box-shadow: var(--shadow);
   overflow-wrap: anywhere;
+  word-break: break-word;
   position: relative;
   display: inline-block;
 }
@@ -832,28 +836,21 @@ button {
   font-size: 15px;
 }
 
+.message-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+}
 .message-time {
-  display: block;
-  margin-top: 5px;
-  text-align: right;
   font-size: 11px;
+  line-height: 1;
 }
-
-.message-row.mine .message-time {
-  color: rgba(17, 27, 33, 0.6);
-  padding-right: 24px;
-}
-
-.message-row:not(.mine) .message-time {
-  color: rgba(17, 27, 33, 0.45);
-}
-
-.receipts {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
-  font-size: 10px;
-}
+.message-row.mine .message-time { color: rgba(17, 27, 33, 0.6); }
+.message-row:not(.mine) .message-time { color: rgba(17, 27, 33, 0.45); }
+.receipts { font-size: 11px; line-height: 1; color: rgba(17,27,33,.45); }
+.receipts.read { color: #53bdeb; }
 
 .message-actions {
   position: absolute;

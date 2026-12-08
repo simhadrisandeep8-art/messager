@@ -316,6 +316,7 @@ function handleMessage(ws, payload) {
   const isGroup = payload.isGroup === true;
   const file = payload.file;
   const replyTo = payload.replyTo;
+  const clientId = typeof payload.clientId === 'string' ? payload.clientId.slice(0, 100) : null;
 
   if (!to) {
     sendError(ws, 'Choose a recipient.');
@@ -359,6 +360,7 @@ function handleMessage(ws, payload) {
 
   const message = {
     id: randomUUID(),
+    clientId,
     from: ws.user,
     to,
     text,

@@ -150,7 +150,10 @@ function sorted(values) {
 }
 
 function byTimestamp(a, b) {
-  return a.timestamp - b.timestamp;
+  const ta = Number(a?.timestamp || 0);
+  const tb = Number(b?.timestamp || 0);
+  if (ta !== tb) return ta - tb;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
 }
 
 function initials(name) {
@@ -457,16 +460,90 @@ function renderHeader() {
   chatHeader.append(makeAvatar(active.name, active.color), copy);
 }
 
+function createMessageRow(message) {
+  const mine = !!state.user && message.from === state.user.username;
+  const row = document.createElement('div');
+  row.className = `message-row${mine ? ' mine' : ''}${message.deletedAt ? ' deleted' : ''}`;
+  row.dataset.messageId = message.id;
+
+  const bubble = document.createElement('div');
+  bubble.className = 'message-bubble';
+
+  if (mine && !message.deletedAt) {
+    const actions = document.createElement('div');
+    actions.className = 'message-actions';
+    actions.innerHTML = `
+      <button type="button" class="msg-btn" title="Edit" aria-label="Edit message">✎</button>
+      <button type="button" class="msg-btn" title="Delete" aria-label="Delete message">🗑</button>
+    `;
+    const [editBtn, deleteBtn] = actions.querySelectorAll('button');
+    editBtn?.addEventListener('click', (e) => { e.stopPropagation(); window.editMessage(message.id); });
+    deleteBtn?.addEventListener('click', (e) => { e.stopPropagation(); window.deleteMessage(message.id); });
+    bubble.append(actions);
+  }
+
+  if (message.text) {
+    const p = document.createElement('p');
+    p.textContent = message.text;
+    bubble.append(p);
+  }
+  if (message.file) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = fileHtml(message);
+    while (wrap.firstChild) bubble.append(wrap.firstChild);
+  }
+  if (message.replyTo) {
+    const replied = allMessages.find((m) => m.id === message.replyTo);
+    if (replied) {
+      const reply = document.createElement('div');
+      reply.style.fontSize = '11px';
+      reply.style.color = 'var(--muted)';
+      reply.style.marginBottom = '4px';
+      reply.style.borderLeft = '3px solid var(--teal)';
+      reply.style.paddingLeft = '6px';
+      reply.textContent = `Replying to ${replied.from}: ${replied.text || '[media]'}`;
+      bubble.append(reply);
+    }
+  }
+  const meta = document.createElement('div');
+  meta.className = 'message-meta';
+  const time = document.createElement('time');
+  time.className = 'message-time';
+  time.textContent = formatTime(message.timestamp);
+  meta.append(time);
+  if (state.user && message.from === state.user.username) {
+    const receipts = document.createElement('span');
+    receipts.className = 'receipts';
+    const count = (message.readBy || []).filter((u) => u !== state.user.username).length;
+    receipts.textContent = count > 0 ? '✓✓' : '✓';
+    if (count > 0) receipts.classList.add('read');
+    meta.append(receipts);
+  }
+  bubble.append(meta);
+
+  row.append(bubble);
+
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.message-actions') || e.target.closest('img,video,audio,button')) return;
+    selectMessage(message.id, row);
+  });
+  row.addEventListener('dblclick', () => {
+    if (!mine) return;
+    window.editMessage(message.id);
+  });
+  return row;
+}
+
 function renderMessages() {
   const active = state.activeChat;
   const hasConversation = Boolean(active);
 
-  emptyChat.classList.toggle('hidden', hasConversation);
-  messagesElement.classList.toggle('hidden', !hasConversation);
-  messageForm.classList.toggle('hidden', !hasConversation);
-  messageInput.disabled = !hasConversation;
+  emptyChat?.classList.toggle('hidden', hasConversation);
+  messagesElement?.classList.toggle('hidden', !hasConversation);
+  messageForm?.classList.toggle('hidden', !hasConversation);
+  if (messageInput) messageInput.disabled = !hasConversation;
 
-  if (!active) {
+  if (!active || !messagesElement) {
     clearSelection();
     return;
   }
@@ -475,51 +552,14 @@ function renderMessages() {
   const conversation = [...getConversation(active.type, active.id)].sort(byTimestamp);
 
   for (const message of conversation) {
-    if (message.deletedAt && message.from === state.user.username) continue;
-
-    const mine = message.from === state.user.username;
-    const row = document.createElement('div');
-    row.className = `message-row${mine ? ' mine' : ''}`;
-    row.dataset.messageId = message.id;
-
-    const bubble = document.createElement('div');
-    bubble.className = 'message-bubble';
-
-    const actions = document.createElement('div');
-    actions.className = 'message-actions';
-    actions.innerHTML = `
-      <button class="msg-btn" title="Edit" onclick="event.stopPropagation(); window.editMessage('${message.id}')">✎</button>
-      <button class="msg-btn" title="Delete" onclick="event.stopPropagation(); window.deleteMessage('${message.id}')">🗑</button>
-    `;
-
-    let html = '';
-    if (message.text) html += `<p>${escapeHtml(message.text)}</p>`;
-    if (message.file) html += fileHtml(message);
-    if (message.replyTo) {
-      const replied = allMessages.find((m) => m.id === message.replyTo);
-      if (replied) {
-        html += `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;border-left:3px solid var(--teal);padding-left:6px">Replying to ${escapeHtml(replied.from)}: ${escapeHtml(replied.text || '[media]')}</div>`;
-      }
-    }
-    html += `<time>${formatTime(message.timestamp)}</time>${receiptsHtml(message)}`;
-
-    bubble.innerHTML = html;
-    bubble.prepend(actions);
-    row.append(bubble);
-    messagesElement.append(row);
-
-    row.addEventListener('click', (e) => {
-      if (e.target.closest('.message-actions')) return;
-      selectMessage(message.id, row);
-    });
-    row.addEventListener('dblclick', () => {
-      if (!mine) return;
-      window.editMessage(message.id);
-    });
+    if (!message) continue;
+    if (message.deletedAt && state.user && message.from === state.user.username) continue;
+    const row = createMessageRow(message);
+    if (row) messagesElement.append(row);
   }
 
   markConversationRead();
-  scrollToBottom();
+  scrollToBottom(true);
   renderHeader();
 }
 
@@ -553,8 +593,14 @@ function renderChat() {
   renderTyping();
 }
 
-function scrollToBottom() {
-  messagesElement.scrollTop = -messagesElement.scrollHeight;
+function scrollToBottom(force = false) {
+  if (!messagesElement) return;
+  const nearBottom = (messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight) < 120;
+  if (force || nearBottom) {
+    requestAnimationFrame(() => {
+      messagesElement.scrollTop = messagesElement.scrollHeight;
+    });
+  }
 }
 
 function oneLine(text) {
@@ -567,20 +613,24 @@ function selectMessage(id, element) {
   selectedMessageElement = element;
   element.classList.add('selected');
   updateMenuPosition(element);
-  messageMenu.classList.remove('hidden');
+  messageMenu?.classList.remove('hidden');
 }
 
 function clearSelection() {
   state.selectedMessageId = null;
   if (selectedMessageElement) selectedMessageElement.classList.remove('selected');
   selectedMessageElement = null;
-  messageMenu.classList.add('hidden');
+  messageMenu?.classList.add('hidden');
 }
 
 function updateMenuPosition(element) {
+  if (!messageMenu) return;
   const rect = element.getBoundingClientRect();
-  messageMenu.style.left = `${rect.right + 8}px`;
-  messageMenu.style.top = `${rect.top}px`;
+  const menuWidth = 160;
+  const left = Math.min(window.innerWidth - menuWidth - 8, Math.max(8, rect.right - menuWidth));
+  const top = Math.min(window.innerHeight - 140, Math.max(8, rect.top - 8));
+  messageMenu.style.left = `${left}px`;
+  messageMenu.style.top = `${top}px`;
 }
 
 window.editMessage = (id) => {
@@ -599,11 +649,11 @@ window.deleteMessage = (id) => {
   send({ type: 'delete_message', messageId: id });
 };
 
-menuCopy?.addEventListener('click', () => {
+menuCopy?.addEventListener('click', async () => {
   if (!state.selectedMessageId) return;
   const message = allMessages.find((m) => m.id === state.selectedMessageId);
   if (!message) return;
-  navigator.clipboard.writeText(message.text || '');
+  try { await navigator.clipboard.writeText(message.text || ''); } catch {}
   clearSelection();
 });
 
@@ -618,7 +668,7 @@ menuDelete?.addEventListener('click', () => {
 });
 
 document.addEventListener('click', (e) => {
-  if (!messageMenu.contains(e.target)) clearSelection();
+  if (messageMenu && !messageMenu.contains(e.target) && !e.target.closest('.message-row')) clearSelection();
 });
 
 function selectChat(type, id, name) {
@@ -655,19 +705,35 @@ function upsertMessage(message) {
     cid = message.from === state.user?.username ? message.to : message.from;
   }
 
-  const existingIdx = allMessages.findIndex((m) => m.id === message.id);
-  if (existingIdx >= 0) allMessages[existingIdx] = { ...allMessages[existingIdx], ...message };
-  else allMessages.push(message);
-
   const conversation = getConversation(ctype, cid);
-  const idx = conversation.findIndex((m) => m.id === message.id);
-  const isNew = idx < 0;
-  if (isNew) {
-    conversation.push(message);
-    conversation.sort(byTimestamp);
-  } else {
-    conversation[idx] = { ...conversation[idx], ...message };
+
+  // Replace optimistic local message when server echoes back with real id
+  if (message.clientId) {
+    const optimisticIdx = conversation.findIndex((m) => m.id === message.clientId || m.clientId === message.clientId);
+    if (optimisticIdx >= 0) {
+      conversation[optimisticIdx] = { ...conversation[optimisticIdx], ...message, pending: false };
+    }
+    const allIdxOpt = allMessages.findIndex((m) => m.id === message.clientId || (m.clientId && m.clientId === message.clientId));
+    if (allIdxOpt >= 0) {
+      allMessages[allIdxOpt] = { ...allMessages[allIdxOpt], ...message, pending: false };
+    }
   }
+
+  const existingIdx = allMessages.findIndex((m) => m.id === message.id);
+  if (existingIdx >= 0) allMessages[existingIdx] = { ...allMessages[existingIdx], ...message, pending: false };
+  else if (!allMessages.some((m) => m.clientId && message.clientId && m.clientId === message.clientId && m.id === message.id)) {
+    // avoid duplicates when optimistic was already replaced
+    if (!allMessages.some((m) => m.id === message.id)) allMessages.push({ ...message, pending: false });
+  }
+
+  const idx = conversation.findIndex((m) => m.id === message.id);
+  const isNew = idx < 0 && !conversation.some((m) => m.clientId && message.clientId && m.clientId === message.clientId);
+  if (idx >= 0) {
+    conversation[idx] = { ...conversation[idx], ...message, pending: false };
+  } else if (!conversation.some((m) => m.clientId && message.clientId && m.clientId === message.clientId)) {
+    conversation.push({ ...message, pending: false });
+  }
+  conversation.sort(byTimestamp);
   return { ctype, cid, isNew };
 }
 
@@ -695,11 +761,7 @@ function addMessage(message) {
 }
 
 function appendMessageToUI(message) {
-  if (!message || !message.id) return;
-  if (messagesElement.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`)) return;
-  // messages are rendered in reverse chronological visual order? current render uses column-reverse and appends in ascending order
-  // so append at end of DOM = newest at bottom visually with column-reverse container? Actually renderMessages replaces children and appends in ascending order.
-  // With column-reverse, first child appears at bottom. So newest should be first? Let's keep it simple: re-render.
+  // Keep rendering deterministic (sorted) to avoid out-of-order bubbles.
   renderMessages();
 }
 
@@ -858,28 +920,46 @@ function updateMyAvatar() {
 }
 
 function sendMessage() {
-  if (!state.activeChat) return;
+  if (!state.activeChat || !state.user) return;
   const to = state.activeChat.id;
   const text = messageInput.value.trim();
   if (!text) return;
 
   stopTyping();
+  const clientId = 'c_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   const payload = {
     type: 'message',
     to,
     text,
     isGroup: state.activeChat.type === 'group',
+    clientId,
   };
+
+  const optimistic = {
+    id: clientId,
+    clientId,
+    from: state.user.username,
+    to,
+    text,
+    file: null,
+    replyTo: null,
+    timestamp: Date.now(),
+    readBy: [state.user.username],
+    editedAt: null,
+    deletedAt: null,
+    pending: true,
+  };
+  addMessage(optimistic);
+  messageInput.value = '';
+  clearError();
+  scrollToBottom(true);
+
   const sent = send(payload);
   if (!sent) {
     pendingMessages.push(payload);
     showError(appError, 'Connection lost. Message will send when reconnected.');
     connect();
-    messageInput.value = '';
-    return;
   }
-  messageInput.value = '';
-  clearError();
 }
 
 function connect() {
@@ -958,7 +1038,8 @@ document.addEventListener('visibilitychange', () => {
 function handleServerMessage(payload) {
   if (!payload || typeof payload.type !== 'string') return;
 
-  switch (payload.type) {
+  try {
+    switch (payload.type) {
     case 'auth_ok': {
       state.user = payload.user;
       state.vapidPublicKey = payload.vapidPublicKey;
@@ -1071,6 +1152,10 @@ function handleServerMessage(payload) {
     }
     default:
       break;
+  }
+  } catch (error) {
+    console.error('Failed to handle server message:', error, payload);
+    showError(appError, 'Something went wrong while updating chat. Please retry.');
   }
 }
 
