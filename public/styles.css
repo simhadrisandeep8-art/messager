@@ -255,7 +255,7 @@ button {
 }
 
 .app-shell.chat-open .sidebar {
-  transform: translateX(-18%);
+  transform: translateX(-100%);
   visibility: hidden;
 }
 
@@ -425,6 +425,19 @@ button {
 
 .avatar-upload-btn:hover {
   background: rgba(255,255,255,0.35);
+}
+
+/* Visually hidden but clickable file input (programmatic .click() must work) */
+#avatar-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+  opacity: 0;
 }
 
 .push-status {
@@ -787,12 +800,6 @@ button {
 .message-row {
   display: flex;
   margin: 4px 0;
-  animation: fadeIn 0.15s ease;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
 }
 
 .message-row.mine {

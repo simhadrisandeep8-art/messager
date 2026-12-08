@@ -989,7 +989,10 @@ async function uploadAvatar(file) {
     const avatarDataUrl = await resizeImageFile(file);
     const res = await fetch('/upload-avatar', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + state.token,
+      },
       body: JSON.stringify({ username: state.user.username, avatarDataUrl }),
     });
     const data = await res.json().catch(() => ({}));
