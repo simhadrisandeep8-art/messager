@@ -76,6 +76,7 @@ const state = {
   pushEnabled: false,
   userProfiles: new Map(),
   knownChats: new Set(),
+  deletedLocal: new Set(),
 };
 
 let socket = null;
@@ -153,6 +154,25 @@ function loadKnownChats() {
 }
 function saveKnownChats() {
   try { localStorage.setItem(knownChatsStorageKey(), JSON.stringify([...state.knownChats])); } catch {}
+}
+function deletedLocalStorageKey() {
+  return `messenger.deletedLocal.${state.user?.username || 'anon'}`;
+}
+function loadDeletedLocal() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(deletedLocalStorageKey()) || '[]');
+    state.deletedLocal = new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    state.deletedLocal = new Set();
+  }
+}
+function saveDeletedLocal() {
+  try { localStorage.setItem(deletedLocalStorageKey(), JSON.stringify([...state.deletedLocal])); } catch {}
+}
+function markDeletedLocal(messageId) {
+  if (!messageId) return;
+  state.deletedLocal.add(messageId);
+  saveDeletedLocal();
 }
 function markKnownChat(type, id) {
   if (!type || !id) return;
@@ -454,8 +474,9 @@ function renderContacts() {
     if (avatarUrl) {
       const img = document.createElement('img');
       img.className = 'avatar';
-      img.src = avatarUrl + '?t=' + Date.now();
+      img.src = avatarUrl;
       img.alt = '';
+      img.loading = 'lazy';
       button.append(img);
     } else {
       button.append(makeAvatar(name, color));
@@ -604,6 +625,10 @@ function createMessageRow(message) {
   return row;
 }
 
+function isLocallyDeleted(messageId) {
+  return !!state.deletedLocal?.has(messageId);
+}
+
 function renderMessages() {
   const active = state.activeChat;
   const hasConversation = Boolean(active);
@@ -618,19 +643,23 @@ function renderMessages() {
     return;
   }
 
+  const shouldStick = (messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight) < 120;
   messagesElement.replaceChildren();
   const conversation = [...getConversation(active.type, active.id)].sort(byTimestamp);
 
   for (const message of conversation) {
     if (!message) continue;
-    if (message.deletedAt && state.user && message.from === state.user.username) continue;
+    if (isLocallyDeleted(message.id)) continue;
+    if (message.deletedAt) {
+      // show tombstone for others; hide own deleted if desired
+      if (state.user && message.from === state.user.username) continue;
+    }
     const row = createMessageRow(message);
     if (row) messagesElement.append(row);
   }
 
   markConversationRead();
-  scrollToBottom(true);
-  renderHeader();
+  scrollToBottom(shouldStick);
 }
 
 function markConversationRead() {
@@ -715,8 +744,21 @@ window.editMessage = (id) => {
 
 window.deleteMessage = (id) => {
   clearSelection();
-  if (!confirm('Delete this message?')) return;
-  send({ type: 'delete_message', messageId: id });
+  const message = allMessages.find((m) => m.id === id) || (getConversation(state.activeChat?.type, state.activeChat?.id) || []).find((m) => m.id === id);
+  if (!message) return;
+  // "Delete for me" = local-only delete
+  markDeletedLocal(id);
+  // Also remove from local conversation view immediately
+  for (const [key, convo] of state.conversations.entries()) {
+    const idx = convo.findIndex((m) => m.id === id);
+    if (idx >= 0) {
+      convo.splice(idx, 1);
+      state.conversations.set(key, convo);
+    }
+  }
+  allMessages = allMessages.filter((m) => m.id !== id);
+  renderMessages();
+  renderContacts();
 };
 
 menuCopy?.addEventListener('click', async () => {
@@ -963,9 +1005,15 @@ async function uploadAvatar(file) {
       showError(appError, data.error || 'Avatar upload failed.');
       return;
     }
-    state.user.avatarUrl = data.avatarUrl;
+    state.user.avatarUrl = data.avatarUrl + (data.avatarUrl.includes('?') ? '&' : '?') + 'v=' + Date.now();
     storeAuth(state.token, state.user);
     updateMyAvatar();
+    // update local profile cache so contacts/header use new URL
+    const me = state.userProfiles.get(state.user.username) || { username: state.user.username };
+    me.avatarUrl = state.user.avatarUrl;
+    me.displayName = state.user.displayName;
+    me.avatarColor = state.user.avatarColor;
+    state.userProfiles.set(state.user.username, me);
     renderContacts();
     showError(appError, 'Profile picture updated.');
     setTimeout(clearError, 2500);
@@ -1117,6 +1165,7 @@ function handleServerMessage(payload) {
       state.user = payload.user;
       state.vapidPublicKey = payload.vapidPublicKey;
       loadKnownChats();
+      loadDeletedLocal();
       currentUserEl.textContent = state.user.displayName || state.user.username;
       setConnectionStatus('Online', '#d9fdd3');
       updateMyAvatar();
