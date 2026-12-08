@@ -44,6 +44,7 @@ const newChatForm = document.getElementById('new-chat-form');
 const newChatInput = document.getElementById('new-chat-input');
 const chatHeader = document.getElementById('chat-header');
 const appError = document.getElementById('app-error');
+const newChatBtn = document.getElementById('new-chat-btn');
 const emptyChat = document.getElementById('empty-chat');
 const messagesElement = document.getElementById('messages');
 const messageForm = document.getElementById('message-form');
@@ -89,6 +90,8 @@ let reconnectTimer = null;
 let reconnectAttempts = 0;
 let manualClose = false;
 let pendingMessages = [];
+let hasConnectedOnce = false;
+let connectInFlight = false;
 
 function readStoredUser() {
   try {
@@ -382,7 +385,7 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 function lastMessageFor(type, id) {
-  const convo = getConversation(type, id);
+  const convo = getConversation(type, id).filter((m) => m && !m.deletedAt && !isLocallyDeleted(m.id));
   return convo.length ? convo[convo.length - 1] : null;
 }
 
@@ -560,14 +563,15 @@ function createMessageRow(message) {
   const bubble = document.createElement('div');
   bubble.className = 'message-bubble';
 
-  if (mine && !message.deletedAt) {
+  if (!message.deletedAt) {
     const actions = document.createElement('div');
     actions.className = 'message-actions';
     actions.innerHTML = `
-      <button type="button" class="msg-btn" title="Edit" aria-label="Edit message">✎</button>
-      <button type="button" class="msg-btn" title="Delete" aria-label="Delete message">🗑</button>
+      ${mine ? '<button type="button" class="msg-btn msg-edit" title="Edit" aria-label="Edit message">✎</button>' : ''}
+      <button type="button" class="msg-btn msg-delete" title="Delete for me" aria-label="Delete for me">🗑</button>
     `;
-    const [editBtn, deleteBtn] = actions.querySelectorAll('button');
+    const editBtn = actions.querySelector('.msg-edit');
+    const deleteBtn = actions.querySelector('.msg-delete');
     editBtn?.addEventListener('click', (e) => { e.stopPropagation(); window.editMessage(message.id); });
     deleteBtn?.addEventListener('click', (e) => { e.stopPropagation(); window.deleteMessage(message.id); });
     bubble.append(actions);
@@ -618,9 +622,9 @@ function createMessageRow(message) {
     if (e.target.closest('.message-actions') || e.target.closest('img,video,audio,button')) return;
     selectMessage(message.id, row);
   });
-  row.addEventListener('dblclick', () => {
-    if (!mine) return;
-    window.editMessage(message.id);
+  row.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    selectMessage(message.id, row);
   });
   return row;
 }
@@ -650,10 +654,7 @@ function renderMessages() {
   for (const message of conversation) {
     if (!message) continue;
     if (isLocallyDeleted(message.id)) continue;
-    if (message.deletedAt) {
-      // show tombstone for others; hide own deleted if desired
-      if (state.user && message.from === state.user.username) continue;
-    }
+    if (message.deletedAt) continue; // never show deleted message/timestamp
     const row = createMessageRow(message);
     if (row) messagesElement.append(row);
   }
@@ -748,13 +749,9 @@ window.deleteMessage = (id) => {
   if (!message) return;
   // "Delete for me" = local-only delete
   markDeletedLocal(id);
-  // Also remove from local conversation view immediately
   for (const [key, convo] of state.conversations.entries()) {
-    const idx = convo.findIndex((m) => m.id === id);
-    if (idx >= 0) {
-      convo.splice(idx, 1);
-      state.conversations.set(key, convo);
-    }
+    const next = convo.filter((m) => m.id !== id);
+    if (next.length !== convo.length) state.conversations.set(key, next);
   }
   allMessages = allMessages.filter((m) => m.id !== id);
   renderMessages();
@@ -1084,52 +1081,68 @@ function sendMessage() {
 }
 
 function connect() {
+  if (!state.token) return;
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
     return;
   }
-  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  setConnectionStatus('Connecting…', '#ffe08a');
-  socket = new WebSocket(`${protocol}//${window.location.host}`);
+  if (connectInFlight) return;
+  connectInFlight = true;
 
-  socket.addEventListener('open', () => {
+  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  setConnectionStatus(hasConnectedOnce ? 'Reconnecting…' : 'Connecting…', '#ffe08a');
+  const ws = new WebSocket(`${protocol}//${window.location.host}`);
+  socket = ws;
+
+  ws.addEventListener('open', () => {
+    if (socket !== ws) return;
+    connectInFlight = false;
     reconnectAttempts = 0;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     clearError();
     send({ type: 'auth', token: state.token });
   });
 
-  socket.addEventListener('message', (event) => {
+  ws.addEventListener('message', (event) => {
+    if (socket !== ws) return;
     let payload;
     try {
       payload = JSON.parse(event.data);
     } catch {
-      showError(appError, 'Received an invalid message from the server.');
+      console.warn('Invalid WS message');
       return;
     }
     handleServerMessage(payload);
   });
 
-  socket.addEventListener('close', () => {
+  ws.addEventListener('close', () => {
+    if (socket === ws) {
+      socket = null;
+      connectInFlight = false;
+    }
     if (manualClose) return;
     const onAuthScreen = document.getElementById('auth-screen') && !document.getElementById('auth-screen').classList.contains('hidden');
     if (onAuthScreen) return;
+    if (!state.token) return;
     setConnectionStatus('Reconnecting…', '#ffd1d1');
-    showError(appError, 'Connection lost. Reconnecting…');
+    // Avoid noisy banner flicker; only show after first attempt
+    if (reconnectAttempts >= 1) showError(appError, 'Connection lost. Reconnecting…');
     scheduleReconnect();
   });
 
-  socket.addEventListener('error', () => {
-    if (!document.getElementById('app-screen')?.classList.contains('hidden')) {
-      setConnectionStatus('Reconnecting…', '#ffd1d1');
-    }
+  ws.addEventListener('error', () => {
+    if (socket !== ws) return;
+    connectInFlight = false;
+    // close handler will schedule reconnect
   });
 }
 
 function scheduleReconnect() {
-  if (reconnectTimer || manualClose) return;
-  const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
+  if (reconnectTimer || manualClose || !state.token) return;
+  const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 8000);
   reconnectAttempts += 1;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
+    if (manualClose || !state.token) return;
     if (!navigator.onLine) {
       scheduleReconnect();
       return;
@@ -1140,7 +1153,6 @@ function scheduleReconnect() {
 
 window.addEventListener('online', () => {
   if (state.token && (!socket || socket.readyState !== WebSocket.OPEN)) {
-    showError(appError, 'Back online. Reconnecting…');
     connect();
   }
 });
@@ -1164,6 +1176,7 @@ function handleServerMessage(payload) {
     case 'auth_ok': {
       state.user = payload.user;
       state.vapidPublicKey = payload.vapidPublicKey;
+      hasConnectedOnce = true;
       loadKnownChats();
       loadDeletedLocal();
       currentUserEl.textContent = state.user.displayName || state.user.username;
@@ -1407,11 +1420,16 @@ newChatForm?.addEventListener('submit', (e) => {
     return;
   }
   if (!state.allUsers.includes(username)) {
-    showError(appError, 'User not found.');
+    showError(appError, 'User not found. Ask them to register first.');
     return;
   }
   newChatInput.value = '';
   selectChat('direct', username, username);
+});
+
+newChatBtn?.addEventListener('click', () => {
+  contactSearch?.focus();
+  contactSearch?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 });
 
 // ---------- Composer ----------

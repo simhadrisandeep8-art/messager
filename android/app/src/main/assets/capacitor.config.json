@@ -3,7 +3,7 @@
 	"appName": "Heyye",
 	"webDir": "public",
 	"server": {
-		"url": "https://messager-production-ecf5fc1f.up.railway.app",
+		"url": "https://messager-production-5d101296.up.railway.app",
 		"cleartext": false
 	}
 }
