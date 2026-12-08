@@ -140,6 +140,43 @@
       </section>
     </main>
 
-    <script src="/app.js?v=2" defer></script>
+    <script>
+      // Fallback auth tab switching (works even if app.js fails to load/execute)
+      (function () {
+        function setMode(mode) {
+          var isRegister = mode === 'register';
+          var modeInput = document.getElementById('auth-mode');
+          var title = document.getElementById('auth-title');
+          var subtitle = document.getElementById('auth-subtitle');
+          var submit = document.getElementById('auth-submit');
+          var extra = document.getElementById('register-extra');
+          var hint = document.getElementById('auth-tab-hint');
+          var sw = document.getElementById('auth-switch');
+          if (modeInput) modeInput.value = mode;
+          if (title) title.textContent = isRegister ? 'Create account' : 'Messenger';
+          if (subtitle) subtitle.textContent = isRegister ? 'Join Messenger' : 'Welcome back';
+          if (submit) submit.textContent = isRegister ? 'Create account' : 'Log in';
+          if (extra) extra.classList.toggle('hidden', !isRegister);
+          if (hint) hint.textContent = isRegister ? 'Passwords are hashed on the server.' : 'Enter your existing credentials.';
+          if (sw) {
+            sw.innerHTML = (isRegister ? 'Already have an account? ' : "Don't have an account? ") +
+              '<button type="button" class="link" data-mode="' + (isRegister ? 'login' : 'register') + '">' +
+              (isRegister ? 'Log in' : 'Create one') + '</button>';
+          }
+          document.querySelectorAll('.auth-tab[data-mode]').forEach(function (t) {
+            t.classList.toggle('active', t.dataset.mode === mode);
+          });
+        }
+        document.addEventListener('click', function (e) {
+          var btn = e.target.closest && e.target.closest('[data-mode]');
+          if (!btn) return;
+          if (btn.classList.contains('auth-tab') || btn.closest('#auth-switch') || btn.closest('.auth-switch')) {
+            e.preventDefault();
+            setMode(btn.getAttribute('data-mode'));
+          }
+        });
+      })();
+    </script>
+    <script src="/app.js?v=3" defer></script>
   </body>
 </html>

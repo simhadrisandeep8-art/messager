@@ -1,7 +1,7 @@
 const authScreen = document.getElementById('auth-screen');
 const authForm = document.getElementById('auth-form');
 const authError = document.getElementById('auth-error');
-const authTabs = document.getElementById('auth-tabs');
+const authTabs = document.getElementById('auth-tabs') || document.querySelector('.auth-tabs');
 const authModeInput = document.getElementById('auth-mode');
 const authTitle = document.getElementById('auth-title');
 const authSubtitle = document.getElementById('auth-subtitle');
@@ -18,7 +18,7 @@ const currentUserEl = document.getElementById('current-user');
 const userStatusEl = document.getElementById('user-status');
 const myAvatarImg = document.getElementById('my-avatar-img');
 const myAvatar = document.getElementById('my-avatar');
-const avatarWrap = document.getElementById('avatar-wrap');
+const avatarWrap = document.getElementById('avatar-wrap') || document.querySelector('.avatar-wrap');
 const avatarUploadBtn = document.getElementById('avatar-upload-btn');
 const avatarFileInput = document.getElementById('avatar-file-input');
 const profileHeader = document.getElementById('profile-header');
@@ -233,7 +233,7 @@ async function initPushNotifications() {
 
   if (state.vapidPublicKey) {
     pushStatus.style.display = 'flex';
-    pushStatus.addEventListener('click', enablePushNotifications, { once: true });
+    pushStatus?.addEventListener('click', enablePushNotifications, { once: true });
   }
 }
 
@@ -575,7 +575,7 @@ window.deleteMessage = (id) => {
   send({ type: 'delete_message', messageId: id });
 };
 
-menuCopy.addEventListener('click', () => {
+menuCopy?.addEventListener('click', () => {
   if (!state.selectedMessageId) return;
   const message = allMessages.find((m) => m.id === state.selectedMessageId);
   if (!message) return;
@@ -583,12 +583,12 @@ menuCopy.addEventListener('click', () => {
   clearSelection();
 });
 
-menuEdit.addEventListener('click', () => {
+menuEdit?.addEventListener('click', () => {
   if (!state.selectedMessageId) return;
   window.editMessage(state.selectedMessageId);
 });
 
-menuDelete.addEventListener('click', () => {
+menuDelete?.addEventListener('click', () => {
   if (!state.selectedMessageId) return;
   window.deleteMessage(state.selectedMessageId);
 });
@@ -896,31 +896,40 @@ function handleServerMessage(payload) {
 // ---------- Auth flow ----------
 
 function setAuthMode(mode) {
-  authModeInput.value = mode;
+  if (authModeInput) authModeInput.value = mode;
   const isRegister = mode === 'register';
-  authTitle.textContent = isRegister ? 'Create account' : 'Messenger';
-  authSubtitle.textContent = isRegister ? 'Join Messenger' : 'Welcome back';
-  authSubmit.textContent = isRegister ? 'Create account' : 'Log in';
-  registerExtra.classList.toggle('hidden', !isRegister);
+  if (authTitle) authTitle.textContent = isRegister ? 'Create account' : 'Messenger';
+  if (authSubtitle) authSubtitle.textContent = isRegister ? 'Join Messenger' : 'Welcome back';
+  if (authSubmit) authSubmit.textContent = isRegister ? 'Create account' : 'Log in';
+  if (registerExtra) registerExtra.classList.toggle('hidden', !isRegister);
   const switchText = isRegister ? 'Already have an account?' : "Don't have an account?";
   const linkText = isRegister ? 'Log in' : 'Create one';
   const linkMode = isRegister ? 'login' : 'register';
-  authSwitch.innerHTML = `${switchText} <button type="button" class="link" data-mode="${linkMode}">${linkText}</button>`;
-  authTabs.querySelectorAll('.auth-tab').forEach((t) => {
-    t.classList.toggle('active', t.dataset.mode === mode);
-  });
-  authError.textContent = '';
-  authTabHint.textContent = isRegister ? 'Passwords are hashed on the server.' : 'Enter your existing credentials.';
+  if (authSwitch) {
+    authSwitch.innerHTML = `${switchText} <button type="button" class="link" data-mode="${linkMode}">${linkText}</button>`;
+  }
+  if (authTabs) {
+    authTabs.querySelectorAll('.auth-tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.mode === mode);
+    });
+  }
+  if (authError) authError.textContent = '';
+  if (authTabHint) authTabHint.textContent = isRegister ? 'Passwords are hashed on the server.' : 'Enter your existing credentials.';
 }
 
-authTabs?.addEventListener('click', (e) => {
-  const btn = e.target.closest('.auth-tab');
-  if (btn) setAuthMode(btn.dataset.mode);
-});
-
-authSwitch?.addEventListener('click', (e) => {
-  const btn = e.target.closest('.link');
-  if (btn) setAuthMode(btn.dataset.mode);
+// Auth tab switching (delegated so it works even if elements load/order differs)
+document.addEventListener('click', (e) => {
+  const tabBtn = e.target.closest('.auth-tab[data-mode]');
+  if (tabBtn) {
+    e.preventDefault();
+    setAuthMode(tabBtn.dataset.mode);
+    return;
+  }
+  const switchBtn = e.target.closest('#auth-switch .link[data-mode], .auth-switch .link[data-mode]');
+  if (switchBtn) {
+    e.preventDefault();
+    setAuthMode(switchBtn.dataset.mode);
+  }
 });
 
 async function submitAuth(mode) {
