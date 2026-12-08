@@ -17,6 +17,10 @@ const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const GROUPS_FILE = path.join(DATA_DIR, 'groups.json');
 const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
 const PUSH_SUBS_FILE = path.join(DATA_DIR, 'push-subscriptions.json');
+
+// Active WebRTC call signaling state (in-memory)
+const calls = new Map(); // callId -> { caller, callee, callerSocketId, calleeSocketId }
+const socketToUser = new Map(); // ws -> username (reverse lookup helper)
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_USERNAME_LENGTH = 32;
 const MAX_BASE64_CHARS = 2 * 1024 * 1024; // ~2MB base64
@@ -617,6 +621,107 @@ function handleDeleteAccount(ws, { username, password }) {
   safeSend(ws, { type: 'account_deleted' });
 }
 
+// ---------- WebRTC call signaling ----------
+
+function getPeerSocket(username) {
+  const peerWs = wsClients.get(username);
+  return peerWs || null;
+}
+
+function handleCallInvite(ws, { callId, to, type, offer }) {
+  if (!requireAuth(ws)) return;
+  const caller = ws.user;
+  if (!callId || !to || !type) {
+    sendError(ws, 'Invalid call invite.');
+    return;
+  }
+  if (to === caller) {
+    sendError(ws, 'Cannot call yourself.');
+    return;
+  }
+  if (!users[to]) {
+    sendError(ws, 'User not found.');
+    return;
+  }
+  // Reject if callee is already on a call
+  for (const [, c] of calls) {
+    if (c.callee === to || c.caller === to) {
+      safeSend(ws, { type: 'call_busy', callId, to });
+      return;
+    }
+  }
+  // Track the call
+  calls.set(callId, {
+    caller,
+    callee: to,
+    type: type === 'video' ? 'video' : 'audio',
+    callerWs: ws,
+    calleeWs: null,
+  });
+  const peer = getPeerSocket(to);
+  if (peer) {
+    safeSend(peer, {
+      type: 'call_invite',
+      callId,
+      from: caller,
+      callType: type === 'video' ? 'video' : 'audio',
+      offer: offer || null,
+    });
+  } else {
+    safeSend(ws, { type: 'call_busy', callId, to, reason: 'User offline' });
+    calls.delete(callId);
+  }
+}
+
+function handleCallAnswer(ws, { callId, answer }) {
+  if (!requireAuth(ws)) return;
+  const call = calls.get(callId);
+  if (!call) {
+    sendError(ws, 'Call not found.');
+    return;
+  }
+  if (ws.user !== call.callee) {
+    sendError(ws, 'Not a participant in this call.');
+    return;
+  }
+  call.calleeWs = ws;
+  const peer = getPeerSocket(call.caller);
+  if (peer) {
+    safeSend(peer, { type: 'call_answer', callId, answer });
+  }
+}
+
+function handleCallICECandidate(ws, { callId, candidate, to }) {
+  if (!requireAuth(ws)) return;
+  const call = calls.get(callId);
+  if (!call) {
+    sendError(ws, 'Call not found.');
+    return;
+  }
+  if (ws.user !== call.caller && ws.user !== call.callee) {
+    sendError(ws, 'Not a participant in this call.');
+    return;
+  }
+  const target = to === call.caller ? call.callee : call.caller;
+  const peer = getPeerSocket(target);
+  if (peer) {
+    safeSend(peer, { type: 'call_ice_candidate', callId, candidate, from: ws.user });
+  }
+}
+
+function handleCallEnd(ws, { callId }) {
+  if (!requireAuth(ws)) return;
+  const call = calls.get(callId);
+  if (!call) return;
+  if (ws.user !== call.caller && ws.user !== call.callee) return;
+  const peerUsername = ws.user === call.caller ? call.callee : call.caller;
+  const peer = getPeerSocket(peerUsername);
+  if (peer) {
+    safeSend(peer, { type: 'call_end', callId, endedBy: ws.user });
+  }
+  calls.delete(callId);
+}
+
 function handlePayload(ws, payload) {
   if (!payload || typeof payload !== 'object' || typeof payload.type !== 'string') {
     sendError(ws, 'Invalid message.');
@@ -670,6 +775,18 @@ function handlePayload(ws, payload) {
       break;
     case 'delete_account':
       handleDeleteAccount(ws, payload);
+      break;
+    case 'call_invite':
+      handleCallInvite(ws, payload);
+      break;
+    case 'call_answer':
+      handleCallAnswer(ws, payload);
+      break;
+    case 'call_ice_candidate':
+      handleCallICECandidate(ws, payload);
+      break;
+    case 'call_end':
+      handleCallEnd(ws, payload);
       break;
     default:
       sendError(ws, 'Unknown message type.');
@@ -752,7 +869,7 @@ const server = http.createServer((req, res) => {
   const url = req.url;
 
   if (req.method === 'GET' && url === '/__version') {
-    return sendJSON(res, 200, { ok: true, version: 'heartbeat-fix-v13' });
+    return sendJSON(res, 200, { ok: true, version: 'calls-settings-v14' });
   }
 
   // ---- Auth API ----
@@ -986,6 +1103,64 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // ---- Account settings API (change password, update profile) ----
+  if (req.method === 'POST' && url === '/account') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body);
+        const auth = req.headers.authorization || '';
+        const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+        if (!token) return sendJSON(res, 401, { error: 'Unauthorized' });
+        try {
+          const decoded = verifyToken(token);
+          if (decoded.username !== payload.username) {
+            return sendJSON(res, 403, { error: 'Cannot modify another account.' });
+          }
+          const user = users[payload.username];
+          if (!user) return sendJSON(res, 404, { error: 'User not found.' });
+
+          if (payload.action === 'change_password') {
+            const oldPwd = payload.oldPassword || '';
+            const newPwd = payload.newPassword || '';
+            if (!oldPwd || !newPwd) {
+              return sendJSON(res, 400, { error: 'Missing password fields.' });
+            }
+            if (newPwd.length < 6 || newPwd.length > 128) {
+              return sendJSON(res, 400, { error: 'New password must be 6-128 characters.' });
+            }
+            if (!verifyPassword(oldPwd, user.passwordHash)) {
+              return sendJSON(res, 401, { error: 'Current password is incorrect.' });
+            }
+            user.passwordHash = hashPassword(newPwd);
+            persist();
+            return sendJSON(res, 200, { ok: true });
+          }
+
+          if (payload.action === 'update_profile') {
+            const displayName = payload.displayName || '';
+            if (displayName.length > 50) {
+              return sendJSON(res, 400, { error: 'Display name too long.' });
+            }
+            if (displayName) {
+              user.displayName = displayName;
+              persist();
+            }
+            return sendJSON(res, 200, { ok: true, user });
+          }
+
+          return sendJSON(res, 400, { error: 'Unknown action.' });
+        } catch {
+          return sendJSON(res, 401, { error: 'Invalid token.' });
+        }
+      } catch {
+        return sendJSON(res, 400, { error: 'Invalid JSON.' });
+      }
+    });
+    return;
+  }
+
   // ---- Delete account API ----
   if (req.method === 'DELETE' && url === '/account') {
     let body = '';
@@ -1095,7 +1270,7 @@ const wsInterval = setInterval(() => {
     ws.isAlive = false;
     try { ws.ping(); } catch {}
   });
-}, 30000);
+}, 45000);
 wss.on('close', () => clearInterval(wsInterval));
 
 if (require.main === module) {

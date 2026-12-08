@@ -1128,6 +1128,120 @@ button {
   background: rgba(0,0,0,0.7);
 }
 
+/* ---------- Call overlay ---------- */
+.call-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  background: #000;
+  cursor: pointer;
+}
+.call-overlay.hidden { display: none; }
+.call-card {
+  width: 100%;
+  max-width: 420px;
+  height: 100%;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: white;
+  position: relative;
+}
+.call-video-wrap {
+  flex: 1;
+  position: relative;
+  background: #111;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.call-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.call-video-local {
+  width: 96px;
+  height: 128px;
+  position: absolute;
+  bottom: 16px;
+  right: 16px;
+  border-radius: 12px;
+  border: 2px solid rgba(255,255,255,0.3);
+  z-index: 10;
+  background: #222;
+}
+.call-video-remote { z-index: 1; }
+.call-remote-name {
+  position: absolute;
+  bottom: 170px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 600;
+  color: white;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+  pointer-events: none;
+  z-index: 10;
+}
+.call-status {
+  padding: 12px 16px;
+  font-size: 15px;
+  color: rgba(255,255,255,0.9);
+  background: rgba(0,0,0,0.4);
+  border-top: 1px solid rgba(255,255,255,0.08);
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+  text-align: center;
+}
+.call-controls {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  padding: 16px;
+  background: rgba(0,0,0,0.6);
+  border-top: 1px solid rgba(255,255,255,0.08);
+}
+.call-btn {
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 50%;
+  color: white;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  flex-direction: column;
+  gap: 4px;
+}
+.call-btn svg { width: 26px; height: 26px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.call-btn-toggle {
+  background: rgba(255,255,255,0.15);
+  border: 1px solid rgba(255,255,255,0.3);
+}
+.call-btn-toggle:hover { background: rgba(255,255,255,0.25); }
+.call-btn-toggle.active { background: #d32f2f; border-color: #d32f2f; }
+.call-btn-end {
+  background: #d32f2f;
+  box-shadow: 0 4px 16px rgba(211,47,47,0.4);
+}
+.call-btn-end:hover { background: #b71c1c; }
+.call-btn-end svg { width: 30px; height: 30px; }
+.call-btn span { font-size: 12px; }
+
+@media (max-width: 767px) {
+  .call-card { max-height: 88vh; }
+  .call-video-local { width: 88px; height: 116px; bottom: 12px; right: 12px; }
+  .call-remote-name { bottom: 156px; font-size: 17px; }
+}
+
 .photo-modal-img {
   max-width: 92vw;
   max-height: 75vh;

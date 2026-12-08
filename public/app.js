@@ -30,11 +30,26 @@ const profileChangePhotoBtn = document.getElementById('profile-change-photo');
 const profileEnablePushBtn = document.getElementById('profile-enable-push');
 const profileDeleteAccountBtn = document.getElementById('profile-delete-account');
 const profileMenuCloseBtn = document.getElementById('profile-menu-close');
+const profileLogoutBtn = document.getElementById('profile-logout');
 const deleteAccountPanel = document.getElementById('delete-account-panel');
 const deleteAccountPassword = document.getElementById('delete-account-password');
 const deleteAccountCancelBtn = document.getElementById('delete-account-cancel');
 const deleteAccountConfirmBtn = document.getElementById('delete-account-confirm');
 const deleteAccountError = document.getElementById('delete-account-error');
+// Settings / account edit
+const profileEditNameBtn = document.getElementById('profile-edit-name');
+const editNamePanel = document.getElementById('edit-name-panel');
+const editNameInput = document.getElementById('edit-name-input');
+const editNameCancelBtn = document.getElementById('edit-name-cancel');
+const editNameSaveBtn = document.getElementById('edit-name-save');
+const editNameError = document.getElementById('edit-name-error');
+const profileChangePasswordBtn = document.getElementById('profile-change-password');
+const changePasswordPanel = document.getElementById('change-password-panel');
+const cpOldPassword = document.getElementById('cp-old-password');
+const cpNewPassword = document.getElementById('cp-new-password');
+const cpCancelBtn = document.getElementById('cp-cancel');
+const cpSaveBtn = document.getElementById('cp-save');
+const cpError = document.getElementById('cp-error');
 const pushStatus = document.getElementById('push-status');
 const pushDot = document.getElementById('push-dot');
 const pushText = document.getElementById('push-text');
@@ -92,6 +107,21 @@ let manualClose = false;
 let pendingMessages = [];
 let hasConnectedOnce = false;
 let connectInFlight = false;
+let heartbeatTimer = null;
+let connectionStable = false;
+
+// ---------- Call (WebRTC) state ----------
+let callState = null; // null | 'incoming' | 'active' | 'outgoing'
+let currentCallId = null;
+let currentCallType = 'audio'; // 'audio' | 'video'
+let currentCallPeer = null;
+let peerConnection = null;
+let localStream = null;
+let remoteStream = null;
+let callAudioEl = null;
+let callVideoEl = null;
+let isMicMuted = false;
+let isVideoOff = false;
 
 function readStoredUser() {
   try {
@@ -552,6 +582,33 @@ function renderHeader() {
   }
   copy.append(name, status);
   chatHeader.append(makeAvatar(active.name, active.color), copy);
+
+  // Call buttons (direct 1:1 only)
+  if (active && active.type === 'direct') {
+    const callWrap = document.createElement('div');
+    callWrap.className = 'chat-header-actions';
+    callWrap.style.display = 'flex';
+    callWrap.style.gap = '6px';
+    callWrap.style.marginLeft = 'auto';
+
+    const audioBtn = document.createElement('button');
+    audioBtn.type = 'button';
+    audioBtn.className = 'icon-button';
+    audioBtn.title = 'Audio call';
+    audioBtn.setAttribute('aria-label', 'Audio call');
+    audioBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 17.5V14c0-2.5-1.5-4.5-4-4.922V7.5c3.51.495 6 2.129 6 4.5s-2.49 4.005-6 4.5zm-4-9.5c2.661 0 4 1.339 4 3s-1.339 3-4 3-4-1.339-4-3 1.339-3 4-3zM9.5 13c-.966 0-2-.275-2-.876S8.534 11 9.5 11s2 .275 2 .876-.966.876-2 .876z"/></svg>';
+    audioBtn.addEventListener('click', (e) => { e.stopPropagation(); startCall('audio'); });
+
+    const videoBtn = document.createElement('button');
+    videoBtn.type = 'button';
+    videoBtn.className = 'icon-button';
+    videoBtn.title = 'Video call';
+    videoBtn.setAttribute('aria-label', 'Video call');
+    videoBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 5v14l5-.5V4.5L16 5z"/></svg>';
+    videoBtn.addEventListener('click', (e) => { e.stopPropagation(); startCall('video'); });
+
+    chatHeader.append(audioBtn, videoBtn);
+  }
 }
 
 function createMessageRow(message) {
@@ -1078,6 +1135,19 @@ function sendMessage() {
   }
 }
 
+function startHeartbeat() {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try { socket.ping(); } catch {}
+    }
+  }, 25000);
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+}
+
 function connect() {
   if (!state.token) return;
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
@@ -1087,7 +1157,7 @@ function connect() {
   connectInFlight = true;
 
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  setConnectionStatus(hasConnectedOnce ? 'Reconnecting…' : 'Connecting…', '#ffe08a');
+  if (!hasConnectedOnce) setConnectionStatus('Connecting…', '#ffe08a');
   const ws = new WebSocket(`${protocol}//${window.location.host}`);
   socket = ws;
 
@@ -1095,8 +1165,11 @@ function connect() {
     if (socket !== ws) return;
     connectInFlight = false;
     reconnectAttempts = 0;
+    connectionStable = true;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    startHeartbeat();
     clearError();
+    setConnectionStatus('Online', '#d9fdd3');
     send({ type: 'auth', token: state.token });
   });
 
@@ -1117,12 +1190,12 @@ function connect() {
       socket = null;
       connectInFlight = false;
     }
+    stopHeartbeat();
     if (manualClose) return;
     const onAuthScreen = document.getElementById('auth-screen') && !document.getElementById('auth-screen').classList.contains('hidden');
     if (onAuthScreen) return;
     if (!state.token) return;
-    setConnectionStatus('Reconnecting…', '#ffd1d1');
-    // Avoid noisy banner flicker; only show after first attempt
+    if (connectionStable) setConnectionStatus('Reconnecting…', '#ffe08a');
     if (reconnectAttempts >= 1) showError(appError, 'Connection lost. Reconnecting…');
     scheduleReconnect();
   });
@@ -1130,12 +1203,14 @@ function connect() {
   ws.addEventListener('error', () => {
     if (socket !== ws) return;
     connectInFlight = false;
+    stopHeartbeat();
     // close handler will schedule reconnect
   });
 }
 
 function scheduleReconnect() {
   if (reconnectTimer || manualClose || !state.token) return;
+  connectionStable = false;
   const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 8000);
   reconnectAttempts += 1;
   reconnectTimer = setTimeout(() => {
@@ -1275,6 +1350,41 @@ function handleServerMessage(payload) {
         state.typing.set(payload.from, payload.isTyping ? `${payload.from} is typing…` : null);
       }
       renderTyping();
+      break;
+    }
+    case 'call_invite': {
+      if (payload.from === state.user?.username) break;
+      currentCallId = payload.callId;
+      currentCallPeer = payload.from;
+      currentCallType = payload.callType || 'audio';
+      // Store offer SDP so acceptCall can set remote description
+      window.__pendingCallOffer = payload.offer || null;
+      callState = 'incoming';
+      showCallOverlay();
+      break;
+    }
+    case 'call_answer': {
+      if (payload.callId !== currentCallId) break;
+      window.__pendingCallAnswer = payload.answer || null;
+      callState = 'active';
+      // Set remote description from answer SDP
+      if (peerConnection && window.__pendingCallAnswer) {
+        peerConnection.setRemoteDescription(new RTCSessionDescription(window.__pendingCallAnswer)).catch(console.warn);
+        window.__pendingCallAnswer = null;
+      }
+      updateCallUI();
+      break;
+    }
+    case 'call_ice_candidate': {
+      if (!peerConnection || payload.callId !== currentCallId) break;
+      if (payload.candidate) {
+        peerConnection.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(console.warn);
+      }
+      break;
+    }
+    case 'call_end': {
+      if (payload.callId && payload.callId !== currentCallId) break;
+      endCallUI();
       break;
     }
     case 'error': {
@@ -1472,9 +1582,20 @@ function openProfileMenu() {
 
 function closeProfileMenu() {
   profileMenu?.classList.add('hidden');
-  deleteAccountPanel?.classList.add('hidden');
+  closeAllSettingsPanels();
   if (deleteAccountPassword) deleteAccountPassword.value = '';
   if (deleteAccountError) deleteAccountError.textContent = '';
+}
+
+function closeAllSettingsPanels() {
+  deleteAccountPanel?.classList.add('hidden');
+  editNamePanel?.classList.add('hidden');
+  changePasswordPanel?.classList.add('hidden');
+  if (editNameError) editNameError.textContent = '';
+  if (cpError) cpError.textContent = '';
+  if (editNameInput) editNameInput.value = '';
+  if (cpOldPassword) cpOldPassword.value = '';
+  if (cpNewPassword) cpNewPassword.value = '';
 }
 
 profileBtn?.addEventListener('click', (e) => {
@@ -1490,9 +1611,10 @@ profileMenu?.addEventListener('click', (e) => {
   if (e.target === profileMenu) closeProfileMenu();
 });
 
-profileChangePhotoBtn?.addEventListener('click', () => {
-  closeProfileMenu();
+profileChangePhotoBtn?.addEventListener('click', (e) => {
+  e.preventDefault();
   avatarFileInput?.click();
+  closeProfileMenu();
 });
 
 profileEnablePushBtn?.addEventListener('click', async () => {
@@ -1520,6 +1642,361 @@ avatarFileInput?.addEventListener('change', async (e) => {
   if (!file) return;
   await uploadAvatar(file);
 });
+
+// ---------- Settings: Edit display name ----------
+
+profileEditNameBtn?.addEventListener('click', () => {
+  closeAllSettingsPanels();
+  if (editNameInput) editNameInput.value = state.user?.displayName || state.user?.username || '';
+  editNamePanel?.classList.remove('hidden');
+  editNameInput?.focus();
+});
+
+editNameCancelBtn?.addEventListener('click', () => {
+  editNamePanel?.classList.add('hidden');
+  if (editNameError) editNameError.textContent = '';
+});
+
+editNameSaveBtn?.addEventListener('click', async () => {
+  const name = editNameInput?.value?.trim() || '';
+  if (!name) {
+    if (editNameError) editNameError.textContent = 'Enter a display name.';
+    return;
+  }
+  if (name.length > 50) {
+    if (editNameError) editNameError.textContent = 'Display name too long.';
+    return;
+  }
+  editNameSaveBtn.disabled = true;
+  try {
+    const res = await fetch('/account', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + state.token,
+      },
+      body: JSON.stringify({
+        action: 'update_profile',
+        username: state.user.username,
+        displayName: name,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (editNameError) editNameError.textContent = data.error || 'Failed to update display name.';
+      return;
+    }
+    if (state.user) {
+      state.user.displayName = name;
+      storeAuth(state.token, state.user);
+    }
+    if (currentUserEl) currentUserEl.textContent = name;
+    if (profileMenuName) profileMenuName.textContent = name;
+    if (myAvatar) {
+      myAvatar.textContent = initials(name);
+      myAvatar.style.background = state.user.avatarColor || '#128c7e';
+    }
+    renderContacts();
+    renderChat();
+    closeAllSettingsPanels();
+    showError(appError, 'Display name updated.');
+    setTimeout(clearError, 2500);
+  } catch (error) {
+    if (editNameError) editNameError.textContent = 'Failed to update display name.';
+  } finally {
+    editNameSaveBtn.disabled = false;
+  }
+});
+
+// ---------- Settings: Change password ----------
+
+profileChangePasswordBtn?.addEventListener('click', () => {
+  closeAllSettingsPanels();
+  changePasswordPanel?.classList.remove('hidden');
+  cpOldPassword?.focus();
+});
+
+cpCancelBtn?.addEventListener('click', () => {
+  changePasswordPanel?.classList.add('hidden');
+  if (cpError) cpError.textContent = '';
+});
+
+cpSaveBtn?.addEventListener('click', async () => {
+  const oldPwd = cpOldPassword?.value || '';
+  const newPwd = cpNewPassword?.value || '';
+  if (!oldPwd || !newPwd) {
+    if (cpError) cpError.textContent = 'Fill in both password fields.';
+    return;
+  }
+  if (newPwd.length < 6) {
+    if (cpError) cpError.textContent = 'New password must be at least 6 characters.';
+    return;
+  }
+  cpSaveBtn.disabled = true;
+  try {
+    const res = await fetch('/account', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + state.token,
+      },
+      body: JSON.stringify({ action: 'change_password', oldPassword: oldPwd, newPassword: newPwd }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (cpError) cpError.textContent = data.error || 'Failed to change password.';
+      return;
+    }
+    changePasswordPanel?.classList.add('hidden');
+    if (cpError) cpError.textContent = '';
+    cpOldPassword.value = '';
+    cpNewPassword.value = '';
+    showError(appError, 'Password changed.');
+    setTimeout(clearError, 2500);
+  } catch (error) {
+    if (cpError) cpError.textContent = 'Network error.';
+  } finally {
+    cpSaveBtn.disabled = false;
+  }
+});
+
+// ---------- Settings: Logout ----------
+
+profileLogoutBtn?.addEventListener('click', async () => {
+  manualClose = true;
+  stopHeartbeat();
+  try { socket?.close(); } catch {}
+  clearAuth();
+  location.reload();
+});
+
+// ---------- Calls ----------
+
+function showCallOverlay() {
+  const overlay = document.getElementById('call-overlay');
+  const status = document.getElementById('call-status');
+  const remoteName = document.getElementById('call-remote-name');
+  const incoming = document.getElementById('call-incoming-actions');
+  const controls = overlay.querySelector('.call-controls:not(.hidden)') || overlay.querySelector('.call-controls');
+  const micBtn = document.getElementById('call-toggle-mic');
+  const videoBtn = document.getElementById('call-toggle-video');
+  const endBtn = document.getElementById('call-end-btn');
+  const acceptBtn = document.getElementById('call-accept-btn');
+  const declineBtn = document.getElementById('call-decline-btn');
+
+  overlay?.classList.remove('hidden');
+  if (status) status.textContent = callState === 'incoming' ? 'Incoming call…' : 'Calling…';
+  if (remoteName && currentCallPeer) remoteName.textContent = currentCallPeer;
+
+  // Toggle visibility of action groups
+  if (incoming && controls) {
+    if (callState === 'incoming') {
+      incoming.classList.remove('hidden');
+      controls.classList.add('hidden');
+    } else {
+      incoming.classList.add('hidden');
+      controls.classList.remove('hidden');
+    }
+  }
+
+  // Rebind buttons each time to avoid stale closures
+  [micBtn, videoBtn, endBtn, acceptBtn, declineBtn].forEach((b) => {
+    if (b) b.replaceWith(b.cloneNode(true));
+  });
+  const newMic = document.getElementById('call-toggle-mic');
+  const newVideo = document.getElementById('call-toggle-video');
+  const newEnd = document.getElementById('call-end-btn');
+  const newAccept = document.getElementById('call-accept-btn');
+  const newDecline = document.getElementById('call-decline-btn');
+
+  newMic?.addEventListener('click', toggleMic);
+  newVideo?.addEventListener('click', toggleVideo);
+  newEnd?.addEventListener('click', endCall);
+  newAccept?.addEventListener('click', acceptCall);
+  newDecline?.addEventListener('click', declineCall);
+
+  updateMicVideoLabels();
+}
+
+function updateCallUI() {
+  const status = document.getElementById('call-status');
+  const incoming = document.getElementById('call-incoming-actions');
+  const controls = document.getElementById('call-overlay')?.querySelector('.call-controls');
+  if (status) status.textContent = callState === 'active' ? 'On call' : 'Connecting…';
+  if (incoming) incoming.classList.add('hidden');
+  if (controls) controls.classList.remove('hidden');
+}
+
+function endCallUI() {
+  callState = null;
+  currentCallId = null;
+  currentCallPeer = null;
+  currentCallType = 'audio';
+  stopLocalStream();
+  closePeerConnection();
+  document.getElementById('call-overlay')?.classList.add('hidden');
+  showError(appError, 'Call ended.');
+  setTimeout(clearError, 2500);
+}
+
+function startCall(type) {
+  const active = state.activeChat;
+  if (!active || active.type !== 'direct') return;
+  currentCallId = 'call_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  currentCallPeer = active.id;
+  currentCallType = type;
+  callState = 'outgoing';
+  showCallOverlay();
+
+  // Try to get local media first
+  initLocalMedia(type).then(() => {
+    createPeerConnection(true);
+    peerConnection.createOffer().then((offer) => {
+      return peerConnection.setLocalDescription(offer);
+    }).then(() => {
+      send({ type: 'call_invite', callId: currentCallId, to: currentCallPeer, type: currentCallType, offer: peerConnection.localDescription });
+    }).catch((err) => {
+      console.error('Call start error:', err);
+      showError(appError, 'Failed to start call.');
+      endCallUI();
+    });
+  }).catch((err) => {
+    console.error('Media access error:', err);
+    showError(appError, 'Camera/microphone access denied.');
+    endCallUI();
+  });
+}
+
+async function initLocalMedia(type) {
+  const constraints = { audio: true, video: type === 'video' };
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia(constraints);
+    const localVideo = document.getElementById('call-local-video');
+    if (localVideo && localStream) localVideo.srcObject = localStream;
+  } catch (err) {
+    if (type === 'video') {
+      // Fallback to audio-only if video denied
+      currentCallType = 'audio';
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const localVideo = document.getElementById('call-local-video');
+      if (localVideo && localStream) localVideo.srcObject = localStream;
+    } else {
+      throw err;
+    }
+  }
+}
+
+function stopLocalStream() {
+  if (localStream) {
+    localStream.getTracks().forEach((t) => t.stop());
+    localStream = null;
+  }
+  const localVideo = document.getElementById('call-local-video');
+  if (localVideo) localVideo.srcObject = null;
+}
+
+function closePeerConnection() {
+  if (peerConnection) {
+    try { peerConnection.close(); } catch {}
+    peerConnection = null;
+  }
+  remoteStream = null;
+  const remoteVideo = document.getElementById('call-remote-video');
+  if (remoteVideo) remoteVideo.srcObject = null;
+}
+
+function createPeerConnection(isCaller) {
+  closePeerConnection();
+  const config = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  peerConnection = new RTCPeerConnection(config);
+
+  if (localStream) {
+    localStream.getTracks().forEach((t) => peerConnection.addTrack(t, localStream));
+  }
+
+  peerConnection.onicecandidate = (e) => {
+    if (e.candidate && currentCallId) {
+      send({ type: 'call_ice_candidate', callId: currentCallId, to: currentCallPeer, candidate: e.candidate });
+    }
+  };
+
+  peerConnection.ontrack = (e) => {
+    remoteStream = e.streams[0];
+    const remoteVideo = document.getElementById('call-remote-video');
+    if (remoteVideo) remoteVideo.srcObject = remoteStream;
+    updateCallUI();
+  };
+
+  peerConnection.onconnectionstatechange = () => {
+    if (peerConnection && peerConnection.connectionState === 'connected') {
+      updateCallUI();
+    }
+  };
+
+  if (!isCaller) {
+    peerConnection.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: peerConnection.remoteDescription ? peerConnection.remoteDescription.sdp : '' })).catch(console.warn);
+  }
+}
+
+async function acceptCall() {
+  if (!currentCallId) return;
+  await initLocalMedia(currentCallType);
+  createPeerConnection(false);
+  const offer = window.__pendingCallOffer;
+  window.__pendingCallOffer = null;
+  if (offer) {
+    await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+    const answer = await peerConnection.createAnswer();
+    await peerConnection.setLocalDescription(answer);
+    send({ type: 'call_answer', callId: currentCallId, answer: peerConnection.localDescription });
+  }
+  showError(appError, 'Joining call…');
+  setTimeout(updateCallUI, 800);
+}
+
+function declineCall() {
+  if (!currentCallId) return;
+  send({ type: 'call_end', callId: currentCallId });
+  endCallUI();
+}
+
+function endCall() {
+  if (!currentCallId) return;
+  send({ type: 'call_end', callId: currentCallId });
+  endCallUI();
+}
+
+function toggleMic() {
+  isMicMuted = !isMicMuted;
+  if (localStream) {
+    localStream.getAudioTracks().forEach((t) => { t.enabled = !isMicMuted; });
+  }
+  updateMicVideoLabels();
+}
+
+function toggleVideo() {
+  if (currentCallType !== 'video') return;
+  isVideoOff = !isVideoOff;
+  if (localStream) {
+    localStream.getVideoTracks().forEach((t) => { t.enabled = !isVideoOff; });
+  }
+  updateMicVideoLabels();
+}
+
+function updateMicVideoLabels() {
+  const micBtn = document.getElementById('call-toggle-mic');
+  const videoBtn = document.getElementById('call-toggle-video');
+  const micLabel = document.getElementById('call-mic-label');
+  const videoLabel = document.getElementById('call-video-label');
+  if (micBtn && micLabel) {
+    micBtn.classList.toggle('active', isMicMuted);
+    micLabel.textContent = isMicMuted ? 'Mic muted' : 'Mic';
+  }
+  if (videoBtn && videoLabel) {
+    videoBtn.classList.toggle('active', isVideoOff);
+    videoLabel.textContent = isVideoOff ? 'Video off' : 'Video';
+  }
+}
 
 // ---------- Mobile back button ----------
 
@@ -1565,6 +2042,7 @@ async function deleteAccount() {
       return;
     }
     manualClose = true;
+    stopHeartbeat();
     try { socket?.close(); } catch {}
     clearAuth();
     location.reload();
