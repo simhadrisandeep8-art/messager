@@ -749,6 +749,10 @@ function sendJSON(response, status, object) {
 const server = http.createServer((req, res) => {
   const url = req.url;
 
+  if (req.method === 'GET' && url === '/__version') {
+    return sendJSON(res, 200, { ok: true, version: '0963671-mobile-auth-fix' });
+  }
+
   // ---- Auth API ----
   if (req.method === 'POST' && url === '/register') {
     let body = '';
