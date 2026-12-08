@@ -752,7 +752,7 @@ const server = http.createServer((req, res) => {
   const url = req.url;
 
   if (req.method === 'GET' && url === '/__version') {
-    return sendJSON(res, 200, { ok: true, version: 'f1cfa79-mobile-auth-fix' });
+    return sendJSON(res, 200, { ok: true, version: 'c5df5a0-mobile-ui-v11' });
   }
 
   // ---- Auth API ----

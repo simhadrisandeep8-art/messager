@@ -791,14 +791,9 @@ function selectChat(type, id, name) {
   send({ type: 'history', withUser: id, isGroup: type === 'group' });
   messageInput?.focus();
 
-  // Mobile: show chat pane with back button
+  // Mobile: show chat pane
   if (window.innerWidth <= 767) {
-    const sidebar = document.querySelector('.sidebar');
-    const chatPane = document.querySelector('.chat-pane');
-    const backBtn = document.getElementById('chat-back');
-    if (sidebar) sidebar.style.transform = 'translateX(-100%)';
-    if (chatPane) chatPane.style.transform = 'translateX(0)';
-    if (backBtn) backBtn.style.display = 'grid';
+    document.getElementById('app-screen')?.classList.add('chat-open');
   }
 }
 
@@ -1185,6 +1180,8 @@ function handleServerMessage(payload) {
       storeAuth(payload.token || state.token, state.user);
       authScreen.classList.add('hidden');
       appScreen.classList.remove('hidden');
+      if (window.innerWidth <= 767 && state.activeChat) appScreen.classList.add('chat-open');
+      else if (window.innerWidth <= 767) appScreen.classList.remove('chat-open');
       initPushNotifications();
       fetchUserProfiles();
       clearError();
@@ -1399,12 +1396,7 @@ navItems.forEach((item) => {
 
     // Mobile: switch back to sidebar
     if (window.innerWidth <= 767) {
-      const sidebar = document.querySelector('.sidebar');
-      const chatPane = document.querySelector('.chat-pane');
-      const backBtn = document.getElementById('chat-back');
-      if (sidebar) sidebar.style.transform = 'translateX(0)';
-      if (chatPane) chatPane.style.transform = 'translateX(100%)';
-      if (backBtn) backBtn.style.display = 'none';
+      document.getElementById('app-screen')?.classList.remove('chat-open');
     }
   });
 });
@@ -1531,13 +1523,15 @@ avatarFileInput?.addEventListener('change', async (e) => {
 const chatBackBtn = document.getElementById('chat-back');
 if (chatBackBtn) {
   chatBackBtn.addEventListener('click', () => {
-    const sidebar = document.querySelector('.sidebar');
-    const chatPane = document.querySelector('.chat-pane');
-    if (sidebar) sidebar.style.transform = 'translateX(0)';
-    if (chatPane) chatPane.style.transform = 'translateX(100%)';
-    chatBackBtn.style.display = 'none';
+    document.getElementById('app-screen')?.classList.remove('chat-open');
   });
 }
+
+window.addEventListener('resize', () => {
+  if (window.innerWidth > 767) {
+    document.getElementById('app-screen')?.classList.remove('chat-open');
+  }
+});
 
 // ---------- Delete account ----------
 
