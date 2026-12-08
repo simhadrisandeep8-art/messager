@@ -752,7 +752,7 @@ const server = http.createServer((req, res) => {
   const url = req.url;
 
   if (req.method === 'GET' && url === '/__version') {
-    return sendJSON(res, 200, { ok: true, version: 'mobile-fixes-v12' });
+    return sendJSON(res, 200, { ok: true, version: 'heartbeat-fix-v13' });
   }
 
   // ---- Auth API ----
@@ -1035,6 +1035,10 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 * 1024 });
 
 wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
   let authenticated = false;
   const authTimer = setTimeout(() => {
     if (!authenticated) {
