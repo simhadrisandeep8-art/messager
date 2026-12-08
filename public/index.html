@@ -52,14 +52,10 @@
     <!-- Main app -->
     <main id="app-screen" class="app-shell hidden">
       <aside class="sidebar" aria-label="Navigation">
-        <header class="sidebar-header" id="profile-header" tabindex="0" role="button" aria-label="Profile settings">
+        <header class="sidebar-header">
           <div class="avatar-wrap" id="avatar-wrap">
             <img id="my-avatar-img" class="avatar-img" src="" alt="" aria-hidden="true">
             <div id="my-avatar" class="avatar fallback-avatar" aria-hidden="true">?</div>
-            <button type="button" class="avatar-upload-btn" id="avatar-upload-btn" title="Change profile picture" aria-label="Change profile picture">
-              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83c.39-.39.39-1.02 0-1.41zM4 19v-1h2v1zm0-5h14v1H4zm5.5-4c-1.1 0-2 .9-2 2H4c0-.6.4-1 1-1h5c.6 0 1 .4 1 1v5c0 .6.4 1 1 1h5c.6 0 1-.4 1-1V4c0-.6-.4-1-1-1H9c-.6 0-1 .4-1 1v1c0-.6-.4-1-1-1z"></path></svg>
-              <input type="file" id="avatar-file-input" accept="image/*" hidden>
-            </button>
           </div>
           <div class="sidebar-user" id="sidebar-user-info">
             <strong id="current-user"></strong>
@@ -69,8 +65,8 @@
             <span id="push-dot" class="push-dot"></span>
             <span id="push-text">Push: off</span>
           </div>
-          <button type="button" class="icon-button" id="profile-btn" title="Profile" aria-label="Profile">
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 12c2.2 0 4-1.8 4-4s-1.8-4-4-4-4 1.8-4 4 1.8 4 4 4zm0 2c-2.6 0-5 1.3-5 3v3h10v-3c0-1.7-2.4-3-5-3z"></path><path d="M19 2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"></path><path d="M0 0h24v24H0z" fill="none"></path></svg>
+          <button type="button" class="icon-button" id="profile-btn" title="Profile & settings" aria-label="Profile & settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"></path></svg>
           </button>
         </header>
 
@@ -126,7 +122,36 @@
           </button>
         </form>
 
-        <div id="message-menu" class="message-menu hidden">
+    <div id="profile-menu" class="profile-menu hidden" role="dialog" aria-modal="false" aria-label="Profile settings">
+      <div class="profile-menu-card">
+        <div class="profile-menu-head">
+          <div class="profile-menu-avatar">
+            <img id="profile-menu-avatar-img" class="avatar-img" src="" alt="">
+            <div id="profile-menu-avatar-fallback" class="avatar fallback-avatar">?</div>
+          </div>
+          <div class="profile-menu-meta">
+            <strong id="profile-menu-name"></strong>
+            <span id="profile-menu-username"></span>
+          </div>
+        </div>
+        <button type="button" class="profile-menu-item" id="profile-change-photo">Change profile photo</button>
+        <button type="button" class="profile-menu-item" id="profile-enable-push">Enable notifications</button>
+        <button type="button" class="profile-menu-item danger" id="profile-delete-account">Delete account</button>
+        <div id="delete-account-panel" class="delete-account-panel hidden">
+          <p class="delete-account-warning">Delete your account permanently? Enter your password to confirm.</p>
+          <input id="delete-account-password" type="password" placeholder="Password" autocomplete="current-password">
+          <div class="delete-account-actions">
+            <button type="button" class="profile-menu-item" id="delete-account-cancel">Cancel</button>
+            <button type="button" class="profile-menu-item danger" id="delete-account-confirm">Delete</button>
+          </div>
+          <p id="delete-account-error" class="delete-account-error"></p>
+        </div>
+        <button type="button" class="profile-menu-item" id="profile-menu-close">Close</button>
+      </div>
+    </div>
+    <input type="file" id="avatar-file-input" accept="image/*" hidden>
+
+    <div id="message-menu" class="message-menu hidden">
           <button type="button" class="menu-item" id="menu-copy">Copy</button>
           <button type="button" class="menu-item" id="menu-edit">Edit</button>
           <button type="button" class="menu-item danger" id="menu-delete">Delete for me</button>
@@ -177,6 +202,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=3" defer></script>
+    <script src="/app.js?v=4" defer></script>
   </body>
 </html>

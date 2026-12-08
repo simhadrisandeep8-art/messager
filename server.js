@@ -750,7 +750,7 @@ const server = http.createServer((req, res) => {
   const url = req.url;
 
   if (req.method === 'GET' && url === '/__version') {
-    return sendJSON(res, 200, { ok: true, version: '0963671-mobile-auth-fix' });
+    return sendJSON(res, 200, { ok: true, version: 'f1cfa79-mobile-auth-fix' });
   }
 
   // ---- Auth API ----
@@ -1028,6 +1028,15 @@ wss.on('connection', (ws) => {
 });
 
 ensureDirs();
+
+const wsInterval = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (ws.isAlive === false) return ws.terminate();
+    ws.isAlive = false;
+    try { ws.ping(); } catch {}
+  });
+}, 30000);
+wss.on('close', () => clearInterval(wsInterval));
 
 if (require.main === module) {
   server.listen(PORT, HOST, () => {

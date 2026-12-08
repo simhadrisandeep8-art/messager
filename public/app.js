@@ -19,9 +19,22 @@ const userStatusEl = document.getElementById('user-status');
 const myAvatarImg = document.getElementById('my-avatar-img');
 const myAvatar = document.getElementById('my-avatar');
 const avatarWrap = document.getElementById('avatar-wrap') || document.querySelector('.avatar-wrap');
-const avatarUploadBtn = document.getElementById('avatar-upload-btn');
 const avatarFileInput = document.getElementById('avatar-file-input');
-const profileHeader = document.getElementById('profile-header');
+const profileBtn = document.getElementById('profile-btn');
+const profileMenu = document.getElementById('profile-menu');
+const profileMenuName = document.getElementById('profile-menu-name');
+const profileMenuUsername = document.getElementById('profile-menu-username');
+const profileMenuAvatarImg = document.getElementById('profile-menu-avatar-img');
+const profileMenuAvatarFallback = document.getElementById('profile-menu-avatar-fallback');
+const profileChangePhotoBtn = document.getElementById('profile-change-photo');
+const profileEnablePushBtn = document.getElementById('profile-enable-push');
+const profileDeleteAccountBtn = document.getElementById('profile-delete-account');
+const profileMenuCloseBtn = document.getElementById('profile-menu-close');
+const deleteAccountPanel = document.getElementById('delete-account-panel');
+const deleteAccountPassword = document.getElementById('delete-account-password');
+const deleteAccountCancelBtn = document.getElementById('delete-account-cancel');
+const deleteAccountConfirmBtn = document.getElementById('delete-account-confirm');
+const deleteAccountError = document.getElementById('delete-account-error');
 const pushStatus = document.getElementById('push-status');
 const pushDot = document.getElementById('push-dot');
 const pushText = document.getElementById('push-text');
@@ -70,6 +83,10 @@ let typingTarget = null;
 let selectedMessageElement = null;
 let allMessages = [];
 let swRegistration = null;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let manualClose = false;
+let pendingMessages = [];
 
 function readStoredUser() {
   try {
@@ -109,6 +126,13 @@ function send(payload) {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(payload));
   return true;
+}
+
+function setConnectionStatus(text, color) {
+  if (userStatusEl) {
+    userStatusEl.textContent = text;
+    userStatusEl.style.color = color || '';
+  }
 }
 
 function conversationKey(type, id) {
@@ -618,33 +642,85 @@ function selectChat(type, id, name) {
   }
 }
 
-function addMessage(message) {
-  if (!message || !message.id) return;
-  allMessages.push(message);
-  const key = conversationKey(message.to.includes(':') ? 'group' : 'direct', message.to);
-  const [ctype, cid] = message.to.split(':');
+function upsertMessage(message) {
+  if (!message || !message.id) return { ctype: null, cid: null, isNew: false };
+  const isGroup = !!state.groups?.some((g) => g.id === message.to);
+  let ctype;
+  let cid;
+  if (isGroup) {
+    ctype = 'group';
+    cid = message.to;
+  } else {
+    ctype = 'direct';
+    cid = message.from === state.user?.username ? message.to : message.from;
+  }
+
+  const existingIdx = allMessages.findIndex((m) => m.id === message.id);
+  if (existingIdx >= 0) allMessages[existingIdx] = { ...allMessages[existingIdx], ...message };
+  else allMessages.push(message);
+
   const conversation = getConversation(ctype, cid);
-  if (!conversation.some((m) => m.id === message.id)) {
+  const idx = conversation.findIndex((m) => m.id === message.id);
+  const isNew = idx < 0;
+  if (isNew) {
     conversation.push(message);
     conversation.sort(byTimestamp);
-  }
-  if (state.activeChat && state.activeChat.id === cid && state.activeChat.type === ctype) {
-    renderMessages();
   } else {
-    const unread = state.unreadCounts.get(key) || 0;
-    state.unreadCounts.set(key, unread + 1);
+    conversation[idx] = { ...conversation[idx], ...message };
+  }
+  return { ctype, cid, isNew };
+}
+
+function addMessage(message) {
+  const { ctype, cid, isNew } = upsertMessage(message);
+  if (!ctype || !cid) return;
+
+  const active = state.activeChat && state.activeChat.id === cid && state.activeChat.type === ctype;
+  if (active) {
+    if (isNew && message.from !== state.user?.username) {
+      appendMessageToUI(message);
+      markConversationRead();
+      renderContacts();
+    } else {
+      renderMessages();
+      renderContacts();
+    }
+  } else {
+    if (isNew && message.from !== state.user?.username) {
+      const key = conversationKey(ctype, cid);
+      state.unreadCounts.set(key, (state.unreadCounts.get(key) || 0) + 1);
+    }
     renderContacts();
   }
 }
 
+function appendMessageToUI(message) {
+  if (!message || !message.id) return;
+  if (messagesElement.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`)) return;
+  // messages are rendered in reverse chronological visual order? current render uses column-reverse and appends in ascending order
+  // so append at end of DOM = newest at bottom visually with column-reverse container? Actually renderMessages replaces children and appends in ascending order.
+  // With column-reverse, first child appears at bottom. So newest should be first? Let's keep it simple: re-render.
+  renderMessages();
+}
+
 function mergeHistory(type, id, incomingMessages) {
-  const conversation = getConversation(type, id);
+  const key = conversationKey(type, id);
   const merged = new Map();
-  for (const m of [...incomingMessages, ...conversation]) {
+  for (const m of (incomingMessages || [])) {
     if (m && m.id) merged.set(m.id, m);
   }
-  state.conversations.set(conversationKey(type, id), [...merged.values()].sort(byTimestamp));
-  renderChat();
+  state.conversations.set(key, [...merged.values()].sort(byTimestamp));
+  // keep allMessages in sync for this conversation
+  for (const m of (incomingMessages || [])) {
+    if (!m || !m.id) continue;
+    const idx = allMessages.findIndex((x) => x.id === m.id);
+    if (idx >= 0) allMessages[idx] = { ...allMessages[idx], ...m };
+    else allMessages.push(m);
+  }
+  if (state.activeChat && state.activeChat.type === type && state.activeChat.id === id) {
+    renderMessages();
+  }
+  renderContacts();
 }
 
 function setTyping(to, isTyping, isGroup) {
@@ -750,14 +826,18 @@ function sendMessage() {
   if (!text) return;
 
   stopTyping();
-  const sent = send({
+  const payload = {
     type: 'message',
     to,
     text,
     isGroup: state.activeChat.type === 'group',
-  });
+  };
+  const sent = send(payload);
   if (!sent) {
-    showError(appError, 'Not connected. Check your connection and try again.');
+    pendingMessages.push(payload);
+    showError(appError, 'Connection lost. Message will send when reconnected.');
+    connect();
+    messageInput.value = '';
     return;
   }
   messageInput.value = '';
@@ -765,10 +845,16 @@ function sendMessage() {
 }
 
 function connect() {
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  setConnectionStatus('Connecting…', '#ffe08a');
   socket = new WebSocket(`${protocol}//${window.location.host}`);
 
   socket.addEventListener('open', () => {
+    reconnectAttempts = 0;
+    clearError();
     send({ type: 'auth', token: state.token });
   });
 
@@ -784,16 +870,52 @@ function connect() {
   });
 
   socket.addEventListener('close', () => {
-    if (document.getElementById('app-screen').classList.contains('hidden')) return;
-    showError(appError, 'Connection lost. Refresh to reconnect.');
+    if (manualClose) return;
+    const onAuthScreen = document.getElementById('auth-screen') && !document.getElementById('auth-screen').classList.contains('hidden');
+    if (onAuthScreen) return;
+    setConnectionStatus('Reconnecting…', '#ffd1d1');
+    showError(appError, 'Connection lost. Reconnecting…');
+    scheduleReconnect();
   });
 
   socket.addEventListener('error', () => {
-    if (!document.getElementById('app-screen').classList.contains('hidden')) {
-      showError(appError, 'Connection error. Check that the server is running.');
+    if (!document.getElementById('app-screen')?.classList.contains('hidden')) {
+      setConnectionStatus('Reconnecting…', '#ffd1d1');
     }
   });
 }
+
+function scheduleReconnect() {
+  if (reconnectTimer || manualClose) return;
+  const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!navigator.onLine) {
+      scheduleReconnect();
+      return;
+    }
+    connect();
+  }, delay);
+}
+
+window.addEventListener('online', () => {
+  if (state.token && (!socket || socket.readyState !== WebSocket.OPEN)) {
+    showError(appError, 'Back online. Reconnecting…');
+    connect();
+  }
+});
+window.addEventListener('offline', () => {
+  if (!document.getElementById('app-screen')?.classList.contains('hidden')) {
+    setConnectionStatus('Offline', '#ffd1d1');
+    showError(appError, 'You are offline. Waiting for connection…');
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.token && state.user) {
+    if (!socket || socket.readyState === WebSocket.CLOSED) connect();
+  }
+});
 
 function handleServerMessage(payload) {
   if (!payload || typeof payload.type !== 'string') return;
@@ -803,14 +925,25 @@ function handleServerMessage(payload) {
       state.user = payload.user;
       state.vapidPublicKey = payload.vapidPublicKey;
       currentUserEl.textContent = state.user.displayName || state.user.username;
-      userStatusEl.textContent = 'Online';
+      setConnectionStatus('Online', '#d9fdd3');
       updateMyAvatar();
-      storeAuth(payload.token, state.user);
+      storeAuth(payload.token || state.token, state.user);
       authScreen.classList.add('hidden');
       appScreen.classList.remove('hidden');
       initPushNotifications();
       fetchUserProfiles();
+      clearError();
       renderChat();
+      // re-sync active chat after reconnect
+      if (state.activeChat) {
+        send({ type: 'history', withUser: state.activeChat.id, isGroup: state.activeChat.type === 'group' });
+      }
+      // flush pending messages queued while disconnected
+      if (pendingMessages.length) {
+        const toSend = [...pendingMessages];
+        pendingMessages = [];
+        for (const msg of toSend) send(msg);
+      }
       break;
     }
     case 'users': {
@@ -852,13 +985,23 @@ function handleServerMessage(payload) {
         msg.text = payload.text;
         msg.editedAt = payload.editedAt;
       }
-      if (state.activeChat && state.activeChat.id === payload.messageId.split(':')[0]) renderMessages();
+      // also update in conversations
+      for (const convo of state.conversations.values()) {
+        const m = convo.find((x) => x.id === payload.messageId);
+        if (m) { m.text = payload.text; m.editedAt = payload.editedAt; }
+      }
+      renderMessages();
       break;
     }
     case 'message_deleted': {
       const msg = allMessages.find((m) => m.id === payload.messageId);
       if (msg) msg.deletedAt = Date.now();
+      for (const convo of state.conversations.values()) {
+        const m = convo.find((x) => x.id === payload.messageId);
+        if (m) m.deletedAt = Date.now();
+      }
       renderMessages();
+      renderContacts();
       break;
     }
     case 'read': {
@@ -1046,20 +1189,70 @@ fileInput?.addEventListener('change', (e) => {
   e.target.value = '';
 });
 
-// ---------- Avatar upload ----------
+// ---------- Profile menu / avatar / account ----------
 
-profileHeader?.addEventListener('click', () => {
-  const choice = prompt('Profile options:\n1. Change profile picture\n2. Delete account\n\nType "delete" to delete your account, or press Cancel to change picture:');
-  if (choice && choice.toLowerCase() === 'delete') {
-    deleteAccount();
-  } else {
-    avatarFileInput?.click();
+function openProfileMenu() {
+  if (!profileMenu || !state.user) return;
+  if (profileMenuName) profileMenuName.textContent = state.user.displayName || state.user.username;
+  if (profileMenuUsername) profileMenuUsername.textContent = '@' + state.user.username;
+  if (profileMenuAvatarImg && profileMenuAvatarFallback) {
+    if (state.user.avatarUrl) {
+      profileMenuAvatarImg.src = state.user.avatarUrl + '?t=' + Date.now();
+      profileMenuAvatarImg.style.display = 'block';
+      profileMenuAvatarFallback.style.display = 'none';
+    } else {
+      profileMenuAvatarImg.style.display = 'none';
+      profileMenuAvatarFallback.style.display = 'grid';
+      profileMenuAvatarFallback.textContent = initials(state.user.displayName || state.user.username);
+      profileMenuAvatarFallback.style.background = state.user.avatarColor || '#128c7e';
+    }
   }
+  if (profileEnablePushBtn) profileEnablePushBtn.textContent = state.pushEnabled ? 'Notifications enabled' : 'Enable notifications';
+  profileMenu.classList.remove('hidden');
+}
+
+function closeProfileMenu() {
+  profileMenu?.classList.add('hidden');
+  deleteAccountPanel?.classList.add('hidden');
+  if (deleteAccountPassword) deleteAccountPassword.value = '';
+  if (deleteAccountError) deleteAccountError.textContent = '';
+}
+
+profileBtn?.addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!profileMenu) return;
+  if (profileMenu.classList.contains('hidden')) openProfileMenu();
+  else closeProfileMenu();
 });
 
-avatarUploadBtn?.addEventListener('click', (e) => {
-  e.stopPropagation();
+profileMenuCloseBtn?.addEventListener('click', closeProfileMenu);
+profileMenu?.addEventListener('click', (e) => {
+  if (e.target === profileMenu) closeProfileMenu();
+});
+
+profileChangePhotoBtn?.addEventListener('click', () => {
+  closeProfileMenu();
   avatarFileInput?.click();
+});
+
+profileEnablePushBtn?.addEventListener('click', async () => {
+  closeProfileMenu();
+  await enablePushNotifications();
+});
+
+profileDeleteAccountBtn?.addEventListener('click', () => {
+  deleteAccountPanel?.classList.toggle('hidden');
+  if (deleteAccountError) deleteAccountError.textContent = '';
+  deleteAccountPassword?.focus();
+});
+deleteAccountCancelBtn?.addEventListener('click', () => {
+  deleteAccountPanel?.classList.add('hidden');
+  if (deleteAccountPassword) deleteAccountPassword.value = '';
+  if (deleteAccountError) deleteAccountError.textContent = '';
+});
+deleteAccountConfirmBtn?.addEventListener('click', async () => {
+  await deleteAccount();
 });
 
 avatarFileInput?.addEventListener('change', async (e) => {
@@ -1090,9 +1283,15 @@ if (chatBackBtn) {
 
 async function deleteAccount() {
   if (!state.user) return;
-  const password = prompt('To delete your account, enter your password:');
-  if (!password) return;
-  if (!confirm('This will permanently delete your account and all your messages. Continue?')) return;
+  const password = deleteAccountPassword?.value || '';
+  if (!password) {
+    if (deleteAccountError) deleteAccountError.textContent = 'Enter your password to confirm deletion.';
+    return;
+  }
+  if (deleteAccountConfirmBtn) {
+    deleteAccountConfirmBtn.disabled = true;
+    deleteAccountConfirmBtn.textContent = 'Deleting…';
+  }
 
   try {
     const res = await fetch('/account', {
@@ -1103,16 +1302,23 @@ async function deleteAccount() {
       },
       body: JSON.stringify({ username: state.user.username, password }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showError(appError, data.error || 'Failed to delete account.');
+      if (deleteAccountError) deleteAccountError.textContent = data.error || 'Failed to delete account.';
       return;
     }
+    manualClose = true;
+    try { socket?.close(); } catch {}
     clearAuth();
     location.reload();
   } catch (error) {
     console.error(error);
-    showError(appError, 'Network error.');
+    if (deleteAccountError) deleteAccountError.textContent = 'Network error.';
+  } finally {
+    if (deleteAccountConfirmBtn) {
+      deleteAccountConfirmBtn.disabled = false;
+      deleteAccountConfirmBtn.textContent = 'Delete';
+    }
   }
 }
 
