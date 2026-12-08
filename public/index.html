@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#075e54">
     <meta name="description" content="A minimal real-time messenger with auth, groups, and push notifications">
-    <title>Messenger</title>
+    <title>ChatLoop</title>
     <link rel="stylesheet" href="/styles.css">
     <link rel="manifest" href="/manifest.json">
   </head>
@@ -82,11 +82,11 @@
         </nav>
 
         <div class="search-wrap">
-          <input id="contact-search" type="search" placeholder="Search contacts" aria-label="Search contacts">
+          <input id="contact-search" type="search" placeholder="Search or start new chat" aria-label="Search or start new chat">
         </div>
 
         <form id="new-chat-form" class="new-chat-form">
-          <input id="new-chat-input" maxlength="32" placeholder="Start chat with username" aria-label="Start chat with username">
+          <input id="new-chat-input" maxlength="32" placeholder="Type username to start chat" aria-label="Type username to start chat">
           <button type="submit">New</button>
         </form>
 
@@ -202,6 +202,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=6" defer></script>
+    <script src="/app.js?v=7" defer></script>
   </body>
 </html>

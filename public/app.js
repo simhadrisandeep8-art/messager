@@ -75,6 +75,7 @@ const state = {
   vapidPublicKey: null,
   pushEnabled: false,
   userProfiles: new Map(),
+  knownChats: new Set(),
 };
 
 let socket = null;
@@ -137,6 +138,26 @@ function setConnectionStatus(text, color) {
 
 function conversationKey(type, id) {
   return `${type}:${id}`;
+}
+
+function knownChatsStorageKey() {
+  return `messenger.knownChats.${state.user?.username || 'anon'}`;
+}
+function loadKnownChats() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(knownChatsStorageKey()) || '[]');
+    state.knownChats = new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    state.knownChats = new Set();
+  }
+}
+function saveKnownChats() {
+  try { localStorage.setItem(knownChatsStorageKey(), JSON.stringify([...state.knownChats])); } catch {}
+}
+function markKnownChat(type, id) {
+  if (!type || !id) return;
+  state.knownChats.add(conversationKey(type, id));
+  saveKnownChats();
 }
 
 function getConversation(type, id) {
@@ -340,26 +361,75 @@ function urlBase64ToUint8Array(base64String) {
   return new Uint8Array([...rawData].map((c) => c.charCodeAt(0)));
 }
 
+function lastMessageFor(type, id) {
+  const convo = getConversation(type, id);
+  return convo.length ? convo[convo.length - 1] : null;
+}
+
 function renderContacts() {
-  const query = contactSearch.value.trim().toLowerCase();
-  const section = document.querySelector('.nav-item.active').dataset.section;
+  const query = (contactSearch?.value || '').trim().toLowerCase();
+  const activeNav = document.querySelector('.nav-item.active');
+  const section = activeNav?.dataset.section || 'chats';
 
   contactsElement.replaceChildren();
 
   let items = [];
   if (section === 'groups') {
-    items = state.groups.filter((g) => g.name.toLowerCase().includes(query));
+    items = state.groups
+      .filter((g) => g.name.toLowerCase().includes(query))
+      .sort((a, b) => {
+        const la = lastMessageFor('group', a.id)?.timestamp || 0;
+        const lb = lastMessageFor('group', b.id)?.timestamp || 0;
+        return lb - la || a.name.localeCompare(b.name);
+      });
   } else {
-    items = state.allUsers
-      .filter((u) => u !== state.user.username && u.toLowerCase().includes(query));
+    const myName = state.user?.username;
+    const all = (state.allUsers || []).filter((u) => u && u !== myName);
+    const chatted = [];
+    const others = [];
+    for (const u of all) {
+      const key = conversationKey('direct', u);
+      const convo = getConversation('direct', u);
+      const hasChat = convo.length > 0 || (state.unreadCounts.get(key) || 0) > 0 || state.knownChats.has(key) || (state.activeChat?.type === 'direct' && state.activeChat.id === u);
+      const matches = !query || u.toLowerCase().includes(query);
+      if (!matches) continue;
+      if (hasChat) chatted.push(u);
+      else if (query) others.push(u); // show only when searched
+    }
+    chatted.sort((a, b) => {
+      const ua = state.unreadCounts.get(conversationKey('direct', a)) || 0;
+      const ub = state.unreadCounts.get(conversationKey('direct', b)) || 0;
+      if (ub !== ua) return ub - ua;
+      const la = lastMessageFor('direct', a)?.timestamp || 0;
+      const lb = lastMessageFor('direct', b)?.timestamp || 0;
+      return lb - la || a.localeCompare(b);
+    });
+    others.sort((a, b) => a.localeCompare(b));
+    items = [...chatted, ...others];
   }
 
   if (!items.length) {
     const empty = document.createElement('p');
     empty.className = 'contacts-empty';
-    empty.textContent = query ? 'No matches.' : section === 'groups' ? 'No groups yet.' : 'No contacts yet.';
+    if (query) {
+      empty.textContent = 'No matches found.';
+    } else if (section === 'groups') {
+      empty.textContent = 'No groups yet.';
+    } else {
+      empty.textContent = 'No chats yet. Search a username to start a new chat.';
+    }
     contactsElement.append(empty);
     return;
+  }
+
+  if (section !== 'groups' && query) {
+    const chattedCount = items.filter((u) => {
+      const convo = getConversation('direct', u);
+      return convo.length > 0 || (state.unreadCounts.get(conversationKey('direct', u)) || 0) > 0;
+    }).length;
+    if (chattedCount > 0 && chattedCount < items.length) {
+      // subtle divider is handled by render order; no extra UI needed
+    }
   }
 
   for (const item of items) {
@@ -674,12 +744,13 @@ document.addEventListener('click', (e) => {
 function selectChat(type, id, name) {
   stopTyping();
   state.activeChat = { type, id, name, color: null };
+  markKnownChat(type, id);
   clearSelection();
   messageInput.value = '';
   clearError();
   renderChat();
   send({ type: 'history', withUser: id, isGroup: type === 'group' });
-  messageInput.focus();
+  messageInput?.focus();
 
   // Mobile: show chat pane with back button
   if (window.innerWidth <= 767) {
@@ -740,12 +811,12 @@ function upsertMessage(message) {
 function addMessage(message) {
   const { ctype, cid, isNew } = upsertMessage(message);
   if (!ctype || !cid) return;
+  markKnownChat(ctype, cid);
 
   const active = state.activeChat && state.activeChat.id === cid && state.activeChat.type === ctype;
   if (active) {
-    if (isNew && message.from !== state.user?.username) {
-      appendMessageToUI(message);
-      markConversationRead();
+    if (isNew) {
+      renderMessages();
       renderContacts();
     } else {
       renderMessages();
@@ -771,7 +842,9 @@ function mergeHistory(type, id, incomingMessages) {
   for (const m of (incomingMessages || [])) {
     if (m && m.id) merged.set(m.id, m);
   }
-  state.conversations.set(key, [...merged.values()].sort(byTimestamp));
+  const arr = [...merged.values()].sort(byTimestamp);
+  state.conversations.set(key, arr);
+  if (arr.length > 0) markKnownChat(type, id);
   // keep allMessages in sync for this conversation
   for (const m of (incomingMessages || [])) {
     if (!m || !m.id) continue;
@@ -1043,6 +1116,7 @@ function handleServerMessage(payload) {
     case 'auth_ok': {
       state.user = payload.user;
       state.vapidPublicKey = payload.vapidPublicKey;
+      loadKnownChats();
       currentUserEl.textContent = state.user.displayName || state.user.username;
       setConnectionStatus('Online', '#d9fdd3');
       updateMyAvatar();
