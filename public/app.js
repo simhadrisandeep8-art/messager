@@ -532,8 +532,8 @@ function renderHeader() {
   const status = document.createElement('span');
 
   if (!active) {
-    name.textContent = 'Messenger';
-    status.textContent = 'Real-time private conversations';
+    name.textContent = 'Heyye';
+    status.textContent = 'Simple, real-time conversations';
     copy.append(name, status);
     chatHeader.append(copy);
     return;
@@ -1287,8 +1287,8 @@ function handleServerMessage(payload) {
 function setAuthMode(mode) {
   if (authModeInput) authModeInput.value = mode;
   const isRegister = mode === 'register';
-  if (authTitle) authTitle.textContent = isRegister ? 'Create account' : 'Messenger';
-  if (authSubtitle) authSubtitle.textContent = isRegister ? 'Join Messenger' : 'Welcome back';
+  if (authTitle) authTitle.textContent = isRegister ? 'Create account' : 'Heyye';
+  if (authSubtitle) authSubtitle.textContent = isRegister ? 'Create your Heyye account' : 'Welcome back to Heyye';
   if (authSubmit) authSubmit.textContent = isRegister ? 'Create account' : 'Log in';
   if (registerExtra) registerExtra.classList.toggle('hidden', !isRegister);
   const switchText = isRegister ? 'Already have an account?' : "Don't have an account?";

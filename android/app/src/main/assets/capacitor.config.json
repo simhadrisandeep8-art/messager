@@ -1,0 +1,9 @@
+{
+	"appId": "com.example.app",
+	"appName": "Heyye",
+	"webDir": "public",
+	"server": {
+		"url": "https://messager-production-ecf5fc1f.up.railway.app",
+		"cleartext": false
+	}
+}
