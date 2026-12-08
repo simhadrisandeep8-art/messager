@@ -21,7 +21,7 @@
         <h1 id="auth-title">Messenger</h1>
         <p id="auth-subtitle">Welcome back</p>
 
-        <div class="auth-tabs">
+        <div class="auth-tabs" id="auth-tabs">
           <button type="button" class="auth-tab active" data-mode="login">Log in</button>
           <button type="button" class="auth-tab" data-mode="register">Create account</button>
         </div>
@@ -53,7 +53,7 @@
     <main id="app-screen" class="app-shell hidden">
       <aside class="sidebar" aria-label="Navigation">
         <header class="sidebar-header" id="profile-header" tabindex="0" role="button" aria-label="Profile settings">
-          <div class="avatar-wrap">
+          <div class="avatar-wrap" id="avatar-wrap">
             <img id="my-avatar-img" class="avatar-img" src="" alt="" aria-hidden="true">
             <div id="my-avatar" class="avatar fallback-avatar" aria-hidden="true">?</div>
             <button type="button" class="avatar-upload-btn" id="avatar-upload-btn" title="Change profile picture" aria-label="Change profile picture">

@@ -192,8 +192,8 @@ function closePhoto() {
   photoModalImg.src = '';
 }
 
-photoModalClose.addEventListener('click', closePhoto);
-photoModal.addEventListener('click', (e) => {
+photoModalClose?.addEventListener('click', closePhoto);
+photoModal?.addEventListener('click', (e) => {
   if (e.target === photoModal) closePhoto();
 });
 
@@ -903,21 +903,21 @@ function setAuthMode(mode) {
   authTabHint.textContent = isRegister ? 'Passwords are hashed on the server.' : 'Enter your existing credentials.';
 }
 
-authTabs.addEventListener('click', (e) => {
+authTabs?.addEventListener('click', (e) => {
   const btn = e.target.closest('.auth-tab');
   if (btn) setAuthMode(btn.dataset.mode);
 });
 
-authSwitch.addEventListener('click', (e) => {
+authSwitch?.addEventListener('click', (e) => {
   const btn = e.target.closest('.link');
   if (btn) setAuthMode(btn.dataset.mode);
 });
 
 async function submitAuth(mode) {
   showError(authError, '');
-  const username = usernameInput.value.trim();
-  const password = passwordInput.value;
-  const displayName = displayNameInput.value.trim() || username;
+  const username = usernameInput?.value.trim() || '';
+  const password = passwordInput?.value || '';
+  const displayName = displayNameInput?.value.trim() || username;
 
   if (!username || !password) {
     showError(authError, 'Fill in all fields.');
@@ -956,9 +956,9 @@ async function submitAuth(mode) {
   }
 }
 
-authForm.addEventListener('submit', (e) => {
+authForm?.addEventListener('submit', (e) => {
   e.preventDefault();
-  submitAuth(authModeInput.value);
+  submitAuth(authModeInput?.value || 'login');
 });
 
 usernameInput.value = '';
@@ -980,11 +980,11 @@ navItems.forEach((item) => {
 
 // ---------- New chat ----------
 
-newChatForm.addEventListener('submit', (e) => {
+newChatForm?.addEventListener('submit', (e) => {
   e.preventDefault();
-  const username = newChatInput.value.trim();
+  const username = newChatInput?.value.trim() || '';
   if (!username) return;
-  if (username === state.user.username) {
+  if (username === state.user?.username) {
     showError(appError, "You can't chat with yourself.");
     return;
   }
@@ -998,42 +998,42 @@ newChatForm.addEventListener('submit', (e) => {
 
 // ---------- Composer ----------
 
-contactSearch.addEventListener('input', renderContacts);
-messageInput.addEventListener('input', handleComposerInput);
-messageInput.addEventListener('keydown', (e) => {
+contactSearch?.addEventListener('input', renderContacts);
+messageInput?.addEventListener('input', handleComposerInput);
+messageInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
-    messageForm.requestSubmit();
+    messageForm?.requestSubmit();
   }
 });
-messageForm.addEventListener('submit', (e) => {
+messageForm?.addEventListener('submit', (e) => {
   e.preventDefault();
   sendMessage();
 });
 
-attachBtn.addEventListener('click', () => fileInput.click());
-fileInput.addEventListener('change', (e) => {
+attachBtn?.addEventListener('click', () => fileInput?.click());
+fileInput?.addEventListener('change', (e) => {
   handleFiles(e.target.files);
   e.target.value = '';
 });
 
 // ---------- Avatar upload ----------
 
-profileHeader.addEventListener('click', () => {
+profileHeader?.addEventListener('click', () => {
   const choice = prompt('Profile options:\n1. Change profile picture\n2. Delete account\n\nType "delete" to delete your account, or press Cancel to change picture:');
   if (choice && choice.toLowerCase() === 'delete') {
     deleteAccount();
   } else {
-    avatarFileInput.click();
+    avatarFileInput?.click();
   }
 });
 
-avatarUploadBtn.addEventListener('click', (e) => {
+avatarUploadBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
-  avatarFileInput.click();
+  avatarFileInput?.click();
 });
 
-avatarFileInput.addEventListener('change', async (e) => {
+avatarFileInput?.addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
   if (!file.type.startsWith('image/')) {
