@@ -606,6 +606,16 @@ function selectChat(type, id, name) {
   renderChat();
   send({ type: 'history', withUser: id, isGroup: type === 'group' });
   messageInput.focus();
+
+  // Mobile: show chat pane with back button
+  if (window.innerWidth <= 767) {
+    const sidebar = document.querySelector('.sidebar');
+    const chatPane = document.querySelector('.chat-pane');
+    const backBtn = document.getElementById('chat-back');
+    if (sidebar) sidebar.style.transform = 'translateX(-100%)';
+    if (chatPane) chatPane.style.transform = 'translateX(0)';
+    if (backBtn) backBtn.style.display = 'grid';
+  }
 }
 
 function addMessage(message) {
@@ -975,6 +985,16 @@ navItems.forEach((item) => {
     state.activeChat = null;
     clearSelection();
     renderChat();
+
+    // Mobile: switch back to sidebar
+    if (window.innerWidth <= 767) {
+      const sidebar = document.querySelector('.sidebar');
+      const chatPane = document.querySelector('.chat-pane');
+      const backBtn = document.getElementById('chat-back');
+      if (sidebar) sidebar.style.transform = 'translateX(0)';
+      if (chatPane) chatPane.style.transform = 'translateX(100%)';
+      if (backBtn) backBtn.style.display = 'none';
+    }
   });
 });
 
@@ -1043,6 +1063,19 @@ avatarFileInput?.addEventListener('change', async (e) => {
   await uploadAvatar(file);
   e.target.value = '';
 });
+
+// ---------- Mobile back button ----------
+
+const chatBackBtn = document.getElementById('chat-back');
+if (chatBackBtn) {
+  chatBackBtn.addEventListener('click', () => {
+    const sidebar = document.querySelector('.sidebar');
+    const chatPane = document.querySelector('.chat-pane');
+    if (sidebar) sidebar.style.transform = 'translateX(0)';
+    if (chatPane) chatPane.style.transform = 'translateX(100%)';
+    chatBackBtn.style.display = 'none';
+  });
+}
 
 // ---------- Delete account ----------
 
