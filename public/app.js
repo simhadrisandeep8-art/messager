@@ -778,15 +778,52 @@ function readFileAsDataURL(file) {
   });
 }
 
-async function uploadAvatar(file) {
+async function resizeImageFile(file, maxSize = 512, quality = 0.82) {
   const dataUrl = await readFileAsDataURL(file);
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Could not load image'));
+    image.src = dataUrl;
+  });
+
+  let { width, height } = img;
+  if (width > maxSize || height > maxSize) {
+    const scale = Math.min(maxSize / width, maxSize / height);
+    width = Math.round(width * scale);
+    height = Math.round(height * scale);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+async function uploadAvatar(file) {
+  if (!state.user) {
+    showError(appError, 'Please log in again.');
+    return;
+  }
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    showError(appError, 'Please select an image file.');
+    return;
+  }
+
+  showError(appError, 'Uploading profile picture...');
   try {
+    const avatarDataUrl = await resizeImageFile(file);
     const res = await fetch('/upload-avatar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: state.user.username, avatarDataUrl: dataUrl }),
+      body: JSON.stringify({ username: state.user.username, avatarDataUrl }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       showError(appError, data.error || 'Avatar upload failed.');
       return;
@@ -794,11 +831,12 @@ async function uploadAvatar(file) {
     state.user.avatarUrl = data.avatarUrl;
     storeAuth(state.token, state.user);
     updateMyAvatar();
+    renderContacts();
     showError(appError, 'Profile picture updated.');
-    setTimeout(clearError, 3000);
+    setTimeout(clearError, 2500);
   } catch (error) {
     console.error('Avatar upload failed:', error);
-    showError(appError, 'Avatar upload failed.');
+    showError(appError, 'Avatar upload failed. Try a different photo.');
   }
 }
 
@@ -1256,14 +1294,10 @@ deleteAccountConfirmBtn?.addEventListener('click', async () => {
 });
 
 avatarFileInput?.addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  if (!file.type.startsWith('image/')) {
-    showError(appError, 'Please select an image file.');
-    return;
-  }
-  await uploadAvatar(file);
+  const file = e.target.files && e.target.files[0];
   e.target.value = '';
+  if (!file) return;
+  await uploadAvatar(file);
 });
 
 // ---------- Mobile back button ----------
