@@ -1610,9 +1610,12 @@ profileMenu?.addEventListener('click', (e) => {
   if (e.target === profileMenu) closeProfileMenu();
 });
 
-// Profile photo: label natively opens file picker. Don't close menu here.
-profileChangePhotoBtn?.addEventListener('click', () => {
-  // no-op; native label behavior handles it
+profileChangePhotoBtn?.addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  // Close menu first so it doesn't block the picker, then open picker
+  closeProfileMenu();
+  setTimeout(() => avatarFileInput?.click(), 50);
 });
 
 profileEnablePushBtn?.addEventListener('click', async () => {
