@@ -130,17 +130,17 @@
     <div id="profile-menu" class="profile-menu hidden" role="dialog" aria-modal="false" aria-label="Profile settings">
       <div class="profile-menu-card">
         <div class="profile-menu-head">
-          <div class="profile-menu-avatar">
+          <button type="button" class="profile-menu-avatar" id="profile-menu-avatar-btn" aria-label="Change profile photo" style="border:0;padding:0;background:none;cursor:pointer;">
             <img id="profile-menu-avatar-img" class="avatar-img" src="" alt="">
             <div id="profile-menu-avatar-fallback" class="avatar fallback-avatar">?</div>
-          </div>
+          </button>
           <div class="profile-menu-meta">
             <strong id="profile-menu-name"></strong>
             <span id="profile-menu-username"></span>
           </div>
         </div>
         <div class="profile-menu-section">Settings</div>
-        <label class="profile-menu-item" for="avatar-file-input" id="profile-change-photo">Change profile photo</label>
+        <button type="button" class="profile-menu-item" id="profile-change-photo">Change profile photo</button>
         <button type="button" class="profile-menu-item" id="profile-enable-push">Enable notifications</button>
         <button type="button" class="profile-menu-item" id="profile-edit-name">Edit display name</button>
         <div id="edit-name-panel" class="delete-account-panel hidden">
@@ -266,6 +266,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=18" defer></script>
+    <script src="/app.js?v=19" defer></script>
   </body>
 </html>

@@ -27,6 +27,7 @@ const profileMenuUsername = document.getElementById('profile-menu-username');
 const profileMenuAvatarImg = document.getElementById('profile-menu-avatar-img');
 const profileMenuAvatarFallback = document.getElementById('profile-menu-avatar-fallback');
 const profileChangePhotoBtn = document.getElementById('profile-change-photo');
+const profileMenuAvatarBtn = document.getElementById('profile-menu-avatar-btn');
 const profileEnablePushBtn = document.getElementById('profile-enable-push');
 const profileDeleteAccountBtn = document.getElementById('profile-delete-account');
 const profileMenuCloseBtn = document.getElementById('profile-menu-close');
@@ -1610,7 +1611,15 @@ profileMenu?.addEventListener('click', (e) => {
   if (e.target === profileMenu) closeProfileMenu();
 });
 
-// Native <label for="avatar-file-input"> opens picker. Close menu on change.
+function openAvatarPicker() {
+  closeProfileMenu();
+  // Must run from a direct user gesture
+  setTimeout(() => {
+    try { avatarFileInput?.click(); } catch (e) { console.error(e); showError(appError, 'Could not open photo picker.'); }
+  }, 80);
+}
+profileChangePhotoBtn?.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openAvatarPicker(); });
+profileMenuAvatarBtn?.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openAvatarPicker(); });
 
 profileEnablePushBtn?.addEventListener('click', async () => {
   closeProfileMenu();

@@ -869,7 +869,7 @@ const server = http.createServer((req, res) => {
   const url = req.url;
 
   if (req.method === 'GET' && url === '/__version') {
-    return sendJSON(res, 200, { ok: true, version: 'avatar-fix-v18' });
+    return sendJSON(res, 200, { ok: true, version: 'avatar-fix-v19' });
   }
 
   // ---- Auth API ----
