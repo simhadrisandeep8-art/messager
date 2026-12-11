@@ -1610,13 +1610,7 @@ profileMenu?.addEventListener('click', (e) => {
   if (e.target === profileMenu) closeProfileMenu();
 });
 
-profileChangePhotoBtn?.addEventListener('click', (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  // Close menu first so it doesn't block the picker, then open picker
-  closeProfileMenu();
-  setTimeout(() => avatarFileInput?.click(), 50);
-});
+// Native <label for="avatar-file-input"> opens picker. Close menu on change.
 
 profileEnablePushBtn?.addEventListener('click', async () => {
   closeProfileMenu();
