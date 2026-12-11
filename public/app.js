@@ -1610,9 +1610,9 @@ profileMenu?.addEventListener('click', (e) => {
   if (e.target === profileMenu) closeProfileMenu();
 });
 
-profileChangePhotoBtn?.addEventListener('click', (e) => {
-  // Don't preventDefault for label->input; just close menu after picker opens
-  setTimeout(closeProfileMenu, 200);
+// Profile photo: label natively opens file picker. Don't close menu here.
+profileChangePhotoBtn?.addEventListener('click', () => {
+  // no-op; native label behavior handles it
 });
 
 profileEnablePushBtn?.addEventListener('click', async () => {
