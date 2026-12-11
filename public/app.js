@@ -1078,15 +1078,13 @@ async function uploadAvatar(file) {
 function updateMyAvatar() {
   if (!state.user) return;
   if (state.user.avatarUrl) {
-    myAvatarImg.src = state.user.avatarUrl + '?t=' + Date.now();
-    avatarWrap.classList.add('has-image');
-    myAvatar.style.display = 'none';
-    myAvatarImg.style.display = 'grid';
+    myAvatarImg.onload = () => { avatarWrap?.classList.add('has-image'); };
+    myAvatarImg.onerror = () => { avatarWrap?.classList.remove('has-image'); };
+    myAvatarImg.src = state.user.avatarUrl + (state.user.avatarUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+    avatarWrap?.classList.add('has-image');
   } else {
-    myAvatarImg.src = '';
-    avatarWrap.classList.remove('has-image');
-    myAvatar.style.display = 'grid';
-    myAvatarImg.style.display = 'none';
+    myAvatarImg.removeAttribute('src');
+    avatarWrap?.classList.remove('has-image');
     myAvatar.textContent = initials(state.user.displayName || state.user.username);
     myAvatar.style.background = state.user.avatarColor || '#128c7e';
   }
@@ -1612,9 +1610,8 @@ profileMenu?.addEventListener('click', (e) => {
 });
 
 profileChangePhotoBtn?.addEventListener('click', (e) => {
-  e.preventDefault();
-  avatarFileInput?.click();
-  closeProfileMenu();
+  // Don't preventDefault for label->input; just close menu after picker opens
+  setTimeout(closeProfileMenu, 200);
 });
 
 profileEnablePushBtn?.addEventListener('click', async () => {
@@ -1640,6 +1637,7 @@ avatarFileInput?.addEventListener('change', async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
+  closeProfileMenu();
   await uploadAvatar(file);
 });
 
