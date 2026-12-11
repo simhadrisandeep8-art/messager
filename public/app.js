@@ -1048,30 +1048,31 @@ async function uploadAvatar(file) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + state.token,
+        'Authorization': 'Bearer ' + (state.token || ''),
       },
       body: JSON.stringify({ username: state.user.username, avatarDataUrl }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showError(appError, data.error || 'Avatar upload failed.');
+      showError(appError, data.error || ('Avatar upload failed (' + res.status + ')'));
       return;
     }
-    state.user.avatarUrl = data.avatarUrl + (data.avatarUrl.includes('?') ? '&' : '?') + 'v=' + Date.now();
+    const base = data.avatarUrl || '';
+    state.user.avatarUrl = base + (base.includes('?') ? '&' : '?') + 'v=' + Date.now();
     storeAuth(state.token, state.user);
     updateMyAvatar();
-    // update local profile cache so contacts/header use new URL
     const me = state.userProfiles.get(state.user.username) || { username: state.user.username };
     me.avatarUrl = state.user.avatarUrl;
     me.displayName = state.user.displayName;
     me.avatarColor = state.user.avatarColor;
     state.userProfiles.set(state.user.username, me);
     renderContacts();
+    renderChat();
     showError(appError, 'Profile picture updated.');
     setTimeout(clearError, 2500);
   } catch (error) {
     console.error('Avatar upload failed:', error);
-    showError(appError, 'Avatar upload failed. Try a different photo.');
+    showError(appError, 'Avatar upload failed. Check connection and try again.');
   }
 }
 

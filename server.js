@@ -869,7 +869,7 @@ const server = http.createServer((req, res) => {
   const url = req.url;
 
   if (req.method === 'GET' && url === '/__version') {
-    return sendJSON(res, 200, { ok: true, version: 'settings-profile-fix-v15' });
+    return sendJSON(res, 200, { ok: true, version: 'avatar-fix-v16' });
   }
 
   // ---- Auth API ----
@@ -1062,20 +1062,28 @@ const server = http.createServer((req, res) => {
   // ---- Avatar upload API ----
   if (req.method === 'POST' && url === '/upload-avatar') {
     let body = '';
-    req.on('data', (chunk) => { body += chunk; });
+    req.on('data', (chunk) => { body += chunk; if (body.length > 4 * 1024 * 1024) req.destroy(); });
     req.on('end', () => {
       try {
-        const payload = JSON.parse(body);
-        const username = payload.username;
+        const payload = JSON.parse(body || '{}');
+        const username = normalizeUsername(payload.username);
         const avatarDataUrl = payload.avatarDataUrl;
+        const auth = req.headers.authorization || '';
+        const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+        if (!token) return sendJSON(res, 401, { error: 'Unauthorized. Please log in again.' });
+        let decoded;
+        try { decoded = verifyToken(token); } catch { return sendJSON(res, 401, { error: 'Invalid session. Please log in again.' }); }
         if (!username || !avatarDataUrl) {
           return sendJSON(res, 400, { error: 'Missing username or avatar.' });
+        }
+        if (decoded.username !== username) {
+          return sendJSON(res, 403, { error: 'Cannot change another user avatar.' });
         }
         const user = users[username];
         if (!user) {
           return sendJSON(res, 404, { error: 'User not found.' });
         }
-        const match = avatarDataUrl.match(/^data:([^;]+);base64,(.*)$/);
+        const match = String(avatarDataUrl).match(/^data:([^;]+);base64,(.*)$/);
         if (!match) {
           return sendJSON(res, 400, { error: 'Invalid avatar format.' });
         }
@@ -1085,15 +1093,16 @@ const server = http.createServer((req, res) => {
           return sendJSON(res, 400, { error: 'Avatar must be an image.' });
         }
         if (base64.length > MAX_BASE64_CHARS) {
-          return sendJSON(res, 400, { error: 'Avatar too large.' });
+          return sendJSON(res, 400, { error: 'Avatar too large. Try a smaller photo.' });
         }
         const buffer = Buffer.from(base64, 'base64');
-        const ext = mimeType.split('/')[1] || 'png';
+        const ext = (mimeType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi,'').toLowerCase() || 'png';
         const fileName = `${username}.${ext}`;
         const filePath = path.join(AVATAR_DIR, fileName);
         fs.writeFileSync(filePath, buffer);
-        user.avatarUrl = `/uploads/avatars/${fileName}`;
+        user.avatarUrl = `/uploads/avatars/${fileName}?v=${Date.now()}`;
         persist();
+        broadcastUserList();
         return sendJSON(res, 200, { ok: true, avatarUrl: user.avatarUrl });
       } catch (error) {
         console.error('Avatar upload failed:', error.message);
